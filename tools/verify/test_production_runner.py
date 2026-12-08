@@ -67,10 +67,10 @@ def main() -> int:
             return 1
 
         assert "PRODUCTION DATABASE PROVISIONING COMPLETED SUCCESSFULLY." in out, "Missing completion message"
-        assert "Base tables verified: 18 tables present." in out, "Table count check failed"
+        assert "Base tables verified: 20 tables present." in out, "Table count check failed"
         assert "Views verified: 2 views present" in out, "View count check failed"
-        assert "Triggers verified: 7 business triggers present." in out, "Trigger count check failed"
-        assert "Performance indexes verified: 21 indexes present." in out, "Index count check failed"
+        assert "Triggers verified: 8 business triggers present." in out, "Trigger count check failed"
+        assert "Performance indexes verified: 23 indexes present." in out, "Index count check failed"
         assert "Clean user table verified: 0 demo users present." in out, "User count check failed"
         print("  -> Scenario a (all objects created in target DB) PASSED.")
         print("  -> Scenario e (0 demo accounts in production DB) PASSED.")

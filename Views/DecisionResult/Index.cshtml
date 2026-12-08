@@ -597,6 +597,341 @@ else
     }
 
     <!-- =====================================================
+         CRITICAL WEIGHT THRESHOLDS & CROSS-METHOD VALIDATION
+         ===================================================== -->
+    @if (Model.CrossValidation != null)
+    {
+        var cv = Model.CrossValidation;
+        var crossMethodChartJson = System.Text.Json.JsonSerializer.Serialize(
+            new
+            {
+                labels = cv.ComparisonRows.Select(r => r.SupplierCode).ToList(),
+                ahpTopsisCc = cv.ComparisonRows.Select(r => Math.Round(r.AhpTopsisCloseness, 4)).ToList(),
+                hybridTopsisCc = cv.ComparisonRows.Select(r => Math.Round(r.HybridTopsisCloseness, 4)).ToList(),
+                entropyTopsisCc = cv.ComparisonRows.Select(r => Math.Round(r.EntropyTopsisCloseness, 4)).ToList(),
+                vikorClosenessEquiv = cv.ComparisonRows.Select(r => Math.Round(1.0 - r.AhpVikorQ, 4)).ToList()
+            });
+
+        <!-- 1. Critical Weight Thresholds -->
+        <div class="table-card decision-ranking-card" id="criticalThresholdsCard">
+            <div class="decision-card-header decision-card-header-flex">
+                <div>
+                    <div class="page-eyebrow">TRIANTAPHYLLOU CRITICALITY · SENSITIVITY</div>
+                    <h2 class="section-title">Critical Weight Thresholds (Minimum Shift to Flip Rank #1)</h2>
+                    <p class="table-muted" style="margin-top: 6px; font-size: 14px; max-width: 780px;">
+                        Exact AHP weight boundaries at which <strong>@cv.BaselineTopSupplierCode</strong> loses position #1 when competing criteria weights rebalance proportionally.
+                    </p>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(cv.MostCriticalCriterionCode) && cv.MostCriticalRelativeShiftPercent.HasValue)
+                {
+                    <span class="badge" style="background: rgba(245, 158, 11, 0.14); color: #b45309; font-weight: 600; padding: 6px 12px; border-radius: 999px; font-size: 13px;">
+                        Most Critical: @cv.MostCriticalCriterionCode (@(cv.MostCriticalRelativeShiftPercent.Value >= 0 ? "+" : "")@cv.MostCriticalRelativeShiftPercent.Value.ToString("0.1")%)
+                    </span>
+                }
+            </div>
+
+            <div tabindex="0"
+                 role="region"
+                 aria-labelledby="critical-thresholds-caption"
+                 class="decision-table-region">
+                <table class="data-table decision-responsive-table decision-criticality-table">
+                    <caption id="critical-thresholds-caption" class="sr-only">
+                        Critical weight thresholds showing lower and upper bounds where Rank #1 flips
+                    </caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Criterion</th>
+                            <th scope="col">Base Weight</th>
+                            <th scope="col">Lower Threshold</th>
+                            <th scope="col">Upper Threshold</th>
+                            <th scope="col">Min Shift to Flip</th>
+                            <th scope="col">Challenger</th>
+                            <th scope="col">Stability</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in cv.CriticalThresholds)
+                        {
+                            <tr class="@(item.IsMostCritical ? "decision-critical-highlight" : "")">
+                                <th scope="row">
+                                    <strong>@item.CriteriaCode</strong>
+                                    <span class="table-muted">@item.CriteriaName</span>
+                                </th>
+                                <td><strong>@((item.BaseWeight * 100.0).ToString("0.00"))%</strong></td>
+                                <td>
+                                    @if (item.LowerThresholdWeight.HasValue && item.LowerShiftPercent.HasValue)
+                                    {
+                                        <span>@((item.LowerThresholdWeight.Value * 100.0).ToString("0.0"))%</span>
+                                        <small class="table-muted">(@item.LowerShiftPercent.Value.ToString("+0.0;-0.0")%)</small>
+                                    }
+                                    else
+                                    {
+                                        <span class="table-muted">None</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (item.UpperThresholdWeight.HasValue && item.UpperShiftPercent.HasValue)
+                                    {
+                                        <span>@((item.UpperThresholdWeight.Value * 100.0).ToString("0.0"))%</span>
+                                        <small class="table-muted">(@item.UpperShiftPercent.Value.ToString("+0.0;-0.0")%)</small>
+                                    }
+                                    else
+                                    {
+                                        <span class="table-muted">None</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (item.NearestRelativeShiftPercent.HasValue)
+                                    {
+                                        <strong>@item.NearestRelativeShiftPercent.Value.ToString("+0.0;-0.0;0.0")%</strong>
+                                        <small class="table-muted">@item.NearestDirection</small>
+                                    }
+                                    else
+                                    {
+                                        <span class="table-muted">—</span>
+                                    }
+                                </td>
+                                <td><strong>@(item.NearestChallengerCode ?? "—")</strong></td>
+                                <td>
+                                    <span class="criticality-tier-pill tier-@item.StabilityTier.ToLowerInvariant().Replace(" ", "-").Replace("(", "").Replace(")", "")">
+                                        @item.StabilityTier
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- 2. Cross-Method Validation Card (TOPSIS vs VIKOR + Shannon Entropy) -->
+        <div class="table-card decision-ranking-card" id="crossValidationCard">
+            <div class="decision-card-header decision-card-header-flex">
+                <div>
+                    <div class="page-eyebrow">CROSS-METHOD VALIDATION · TOPSIS vs VIKOR &amp; SHANNON ENTROPY</div>
+                    <h2 class="section-title">Algorithmic Benchmarking &amp; Rank Correlation</h2>
+                    <p class="table-muted" style="margin-top: 6px; font-size: 14px; max-width: 780px;">
+                        @cv.ConsensusInterpretation
+                    </p>
+                </div>
+                <div>
+                    <span class="badge @(cv.AllMethodsAgreeTop1 ? "cv-consensus-ok" : "cv-consensus-warn")">
+                        @(cv.AllMethodsAgreeTop1 ? "✓ Unanimous Top #1" : "⚠ Method Divergence")
+                    </span>
+                </div>
+            </div>
+
+            <div class="cv-corr-strip">
+                <div class="cv-corr-card">
+                    <span>AHP-TOPSIS vs VIKOR</span>
+                    <strong>ρ = @cv.SpearmanTopsisVsVikor.ToString("0.000")</strong>
+                    <small>Kendall τ<sub>b</sub> = @cv.KendallTopsisVsVikor.ToString("0.000")</small>
+                </div>
+                <div class="cv-corr-card">
+                    <span>AHP-TOPSIS vs Hybrid (50/50)</span>
+                    <strong>ρ = @cv.SpearmanTopsisVsHybrid.ToString("0.000")</strong>
+                    <small>Kendall τ<sub>b</sub> = @cv.KendallTopsisVsHybrid.ToString("0.000")</small>
+                </div>
+                <div class="cv-corr-card">
+                    <span>AHP vs Entropy TOPSIS</span>
+                    <strong>ρ = @cv.SpearmanTopsisVsEntropy.ToString("0.000")</strong>
+                    <small>Kendall τ<sub>b</sub> = @cv.KendallTopsisVsEntropy.ToString("0.000")</small>
+                </div>
+            </div>
+
+            <div class="cv-tabs-shell" data-dss-tabs="cross-validation">
+                <div class="dss-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Cross-Method MCDM Views">
+                    <button type="button"
+                            role="tab"
+                            id="cv-tab-rankings"
+                            class="dss-tab-btn"
+                            aria-selected="true"
+                            data-tab-target="cv-panel-rankings"
+                            focusgroupstart>
+                        <span>Method Rankings &amp; Scores</span>
+                    </button>
+                    <button type="button"
+                            role="tab"
+                            id="cv-tab-vikor"
+                            class="dss-tab-btn"
+                            aria-selected="false"
+                            data-tab-target="cv-panel-vikor">
+                        <span>VIKOR Compromise (S, R, Q)</span>
+                    </button>
+                    <button type="button"
+                            role="tab"
+                            id="cv-tab-entropy"
+                            class="dss-tab-btn"
+                            aria-selected="false"
+                            data-tab-target="cv-panel-entropy">
+                        <span>AHP vs Shannon Entropy Weights</span>
+                    </button>
+                </div>
+
+                <!-- Tab Panel 1: Rankings Matrix + Chart -->
+                <div id="cv-panel-rankings" role="tabpanel" aria-labelledby="cv-tab-rankings" class="dss-tabpanel" tabindex="0">
+                    <div class="dss-tabpanel-body">
+                        <div class="decision-chart-box cv-chart-box">
+                            <canvas id="crossMethodChartCanvas"
+                                    role="img"
+                                    aria-label="Cross-method closeness comparison chart comparing AHP-TOPSIS, Hybrid-TOPSIS, Entropy-TOPSIS, and VIKOR 1-Q"></canvas>
+                        </div>
+                        <script type="application/json" id="crossMethodChartData">@Html.Raw(crossMethodChartJson)</script>
+
+                        <div tabindex="0"
+                             role="region"
+                             aria-labelledby="cv-rankings-caption"
+                             class="decision-table-region">
+                            <table class="data-table decision-responsive-table decision-cv-rankings-table">
+                                <caption id="cv-rankings-caption" class="sr-only">
+                                    Cross-method supplier rankings across AHP-TOPSIS, VIKOR, Hybrid, and Entropy methods
+                                </caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Supplier</th>
+                                        <th scope="col">AHP-TOPSIS</th>
+                                        <th scope="col">AHP-VIKOR</th>
+                                        <th scope="col">Hybrid-TOPSIS</th>
+                                        <th scope="col">Entropy-TOPSIS</th>
+                                        <th scope="col">Max Spread</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in cv.ComparisonRows)
+                                    {
+                                        <tr>
+                                            <th scope="row">
+                                                <strong>@row.SupplierCode</strong>
+                                                <span class="table-muted">@row.SupplierName</span>
+                                            </th>
+                                            <td>
+                                                <strong>#@row.AhpTopsisRank</strong>
+                                                <small class="table-muted">(CC @row.AhpTopsisCloseness.ToString("0.0000"))</small>
+                                            </td>
+                                            <td>
+                                                <strong>#@row.AhpVikorRank</strong>
+                                                <small class="table-muted">(Q @row.AhpVikorQ.ToString("0.0000"))</small>
+                                            </td>
+                                            <td>
+                                                <strong>#@row.HybridTopsisRank</strong>
+                                                <small class="table-muted">(CC @row.HybridTopsisCloseness.ToString("0.0000"))</small>
+                                            </td>
+                                            <td>
+                                                <strong>#@row.EntropyTopsisRank</strong>
+                                                <small class="table-muted">(CC @row.EntropyTopsisCloseness.ToString("0.0000"))</small>
+                                            </td>
+                                            <td>
+                                                <span class="whatif-delta-pill @(row.MaxRankSpread == 0 ? "delta-same" : "delta-up")">
+                                                    ±@row.MaxRankSpread pos
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab Panel 2: VIKOR Details -->
+                <div id="cv-panel-vikor" role="tabpanel" aria-labelledby="cv-tab-vikor" class="dss-tabpanel" hidden="until-found">
+                    <div class="dss-tabpanel-body">
+                        <div class="cv-vikor-summary">
+                            <strong>Compromise Validation (v = @cv.VikorStrategyWeightV.ToString("0.0")):</strong>
+                            <span>@cv.VikorCompromiseSummary</span>
+                        </div>
+                        <div tabindex="0"
+                             role="region"
+                             aria-labelledby="cv-vikor-caption"
+                             class="decision-table-region">
+                            <table class="data-table decision-responsive-table decision-cv-vikor-table">
+                                <caption id="cv-vikor-caption" class="sr-only">
+                                    VIKOR compromise metrics S, R, Q and compromise set membership
+                                </caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Supplier</th>
+                                        <th scope="col">Rank</th>
+                                        <th scope="col">Group Utility (S)</th>
+                                        <th scope="col">Max Regret (R)</th>
+                                        <th scope="col">Compromise (Q)</th>
+                                        <th scope="col">Compromise Set</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var vr in cv.VikorResults)
+                                    {
+                                        <tr>
+                                            <th scope="row">
+                                                <strong>@vr.SupplierCode</strong>
+                                                <span class="table-muted">@vr.SupplierName</span>
+                                            </th>
+                                            <td><strong>#@vr.RankNo</strong></td>
+                                            <td>@vr.GroupUtilityS.ToString("0.0000")</td>
+                                            <td>@vr.IndividualRegretR.ToString("0.0000")</td>
+                                            <td><strong>@vr.CompromiseIndexQ.ToString("0.0000")</strong></td>
+                                            <td>
+                                                @if (vr.InCompromiseSet)
+                                                {
+                                                    <span class="sensitivity-pill pill-stable">In Set</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="table-muted">No</span>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tab Panel 3: Entropy Weights Comparison -->
+                <div id="cv-panel-entropy" role="tabpanel" aria-labelledby="cv-tab-entropy" class="dss-tabpanel" hidden="until-found">
+                    <div class="dss-tabpanel-body">
+                        <div tabindex="0"
+                             role="region"
+                             aria-labelledby="cv-entropy-caption"
+                             class="decision-table-region">
+                            <table class="data-table decision-responsive-table decision-cv-weights-table">
+                                <caption id="cv-entropy-caption" class="sr-only">
+                                    Comparison of subjective AHP weights, objective Shannon Entropy weights, and 50/50 Hybrid weights
+                                </caption>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Criterion</th>
+                                        <th scope="col">AHP (Subjective)</th>
+                                        <th scope="col">Entropy (Objective)</th>
+                                        <th scope="col">Hybrid (50/50)</th>
+                                        <th scope="col">Divergence</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var wc in cv.WeightComparisons)
+                                    {
+                                        <tr>
+                                            <th scope="row">
+                                                <strong>@wc.CriteriaCode</strong>
+                                                <span class="table-muted">@wc.CriteriaName</span>
+                                            </th>
+                                            <td>@((wc.AhpWeight * 100.0).ToString("0.00"))%</td>
+                                            <td>@((wc.EntropyWeight * 100.0).ToString("0.00"))%</td>
+                                            <td><strong>@((wc.HybridWeight * 100.0).ToString("0.00"))%</strong></td>
+                                            <td>@wc.EntropyDivergencePercent.ToString("+0.00;-0.00;0.00") pp</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- =====================================================
          APPROVAL
          ===================================================== -->
 

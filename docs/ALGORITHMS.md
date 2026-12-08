@@ -184,3 +184,43 @@ $$X = \begin{bmatrix}
    - **S3:** $D^+ \approx 0.101740$, $D^- \approx 0.057437$, $CC_3 \approx 0.360838 \rightarrow$ **Hạng 3**
 
 *Sai số giữa C# và NumPy: $< 10^{-6}$ (đạt độ chính xác tuyệt đối).*
+
+---
+
+## 5. Hội Đồng Đa Chuyên Gia — Group AHP (AIJ) & Độ Đồng Thuận ($\sigma_{ij}$)
+
+Hệ thống hỗ trợ song song hai chế độ cho mỗi đợt đánh giá: **Single AHP** (một ma trận chung) và **Multi-Expert Group AHP** ($\ge 2$ chuyên gia được phân công với trọng số biểu quyết $w^{(k)} > 0$).
+
+### 5.1. Tổng hợp phán đoán cá nhân theo AIJ (Aggregation of Individual Judgments)
+Chuẩn hóa trọng số chuyên gia $\alpha_k = \frac{w^{(k)}}{\sum_{m=1}^{K} w^{(m)}}$. Với mỗi cặp tiêu chí $(i, j)$ ở tam giác trên, giá trị đồng thuận tổng hợp được tính bằng **Trung bình nhân có trọng số (Weighted Geometric Mean)**:
+$$a_{ij}^{(G)} = \exp\left(\sum_{k=1}^{K} \alpha_k \ln a_{ij}^{(k)}\right), \qquad a_{ji}^{(G)} = \frac{1}{a_{ij}^{(G)}}$$
+
+Tính chất nghịch đảo $a_{ij}^{(G)} \cdot a_{ji}^{(G)} = 1$ được bảo toàn tuyệt đối trước khi đưa ma trận $[a_{ij}^{(G)}]$ vào chu trình RGMM để tính trọng số nhóm $w_j^{(G)}$ và tỷ số nhất quán $CR^{(G)} \le 0.10$.
+
+### 5.2. Chỉ số Phân tán Hình học ($\sigma_{ij}$) & Điểm Đồng thuận Hội đồng
+Mức độ phân tán ý kiến giữa $K$ chuyên gia trên từng cặp $(i, j)$ được đo bằng độ lệch chuẩn hình học có trọng số:
+$$\sigma_{ij} = \exp\left(\sqrt{\sum_{k=1}^{K} \alpha_k \left(\ln a_{ij}^{(k)} - \ln a_{ij}^{(G)}\right)^2}\right)$$
+- **Cảnh báo bất đồng cao:** Những cặp có $\sigma_{ij} > 1.5$ được gắn cờ thảo luận lại.
+- **Điểm đồng thuận tổng thể (%):** $\text{Consensus (\%)} = 100 \cdot \text{clamp}\left(1 - \frac{\ln \bar{\sigma}}{\ln 9}, 0, 1\right)$ với $\bar{\sigma}$ là trung bình nhân của $\sigma_{ij}$ trên toàn tam giác trên.
+
+---
+
+## 6. Đối Chiếu Đa Phương Pháp MCDM & Ngưỡng Trọng Số Tới Hạn
+
+Trên màn hình Decision Result, hệ thống tự động đối chiếu xếp hạng nền **AHP-TOPSIS** với 3 biến thể độc lập để giảm thiên lệch chủ quan và kiểm tra độ nhạy quyết định (`McdmCrossValidationService`):
+
+### 6.1. Trọng số Khách quan Shannon Entropy & Trọng số Lai Hybrid 50/50
+- **Shannon Entropy ($w_j^{\text{Ent}}$):** Chuẩn hóa miền $[0, 1]$ theo đúng chiều `Benefit`/`Cost` của từng cột tiêu chí $j$: $y_{ij} = \frac{x_{ij} - x_j^{\min}}{x_j^{\max} - x_j^{\min}}$ (hoặc nghịch đảo với `Cost`). Xác suất $p_{ij} = \frac{y_{ij}}{\sum_i y_{ij}}$, entropy $e_j = -\frac{1}{\ln m}\sum_i p_{ij}\ln p_{ij}$, độ phân kỳ $d_j = 1 - e_j$, và $w_j^{\text{Ent}} = \frac{d_j}{\sum_k d_k}$ (các cột phương sai bằng 0 nhận $w_j^{\text{Ent}} = 0$).
+- **Hybrid 50/50 ($w_j^{\text{Hyb}}$):** $w_j^{\text{Hyb}} = 0.5 \cdot w_j^{\text{AHP}} + 0.5 \cdot w_j^{\text{Ent}}$ (chuẩn hóa lại tổng bằng 1).
+
+### 6.2. Xếp hạng Thỏa hiệp VIKOR ($v = 0.5$)
+Với $f_j^*$ là giá trị tốt nhất và $f_j^-$ là giá trị tệ nhất trên cột $j$:
+$$S_i = \sum_{j=1}^{n} w_j \frac{f_j^* - x_{ij}}{f_j^* - f_j^-}, \qquad R_i = \max_{j} \left(w_j \frac{f_j^* - x_{ij}}{f_j^* - f_j^-}\right)$$
+$$Q_i = v \frac{S_i - S^*}{S^- - S^*} + (1 - v) \frac{R_i - R^*}{R^- - R^*}$$
+Hệ thống kiểm tra đồng thời điều kiện **$C_1$ (Acceptable Advantage):** $Q(A^{(2)}) - Q(A^{(1)}) \ge \frac{1}{m - 1}$ và **$C_2$ (Acceptable Stability):** $A^{(1)}$ đứng đầu theo $S$ hoặc $R$ để xác định tập phương án thỏa hiệp (`InCompromiseSet`).
+
+### 6.3. Tương quan Hạng Spearman ($\rho$) & Kendall ($\tau_b$)
+Mức đồng thuận thứ tự giữa **AHP-TOPSIS** với **VIKOR**, **Hybrid TOPSIS**, và **Entropy TOPSIS** được đo bằng hệ số tương quan hạng có xử lý đồng hạng **Spearman $\rho$** và **Kendall $\tau_b$**.
+
+### 6.4. Ngưỡng Trọng số Tới hạn (Critical Weight Thresholds)
+Với từng tiêu chí $k$, thuật toán quét và tinh chỉnh bằng **phương pháp chia đôi (bisection — 28 vòng lặp)** trên miền $[0.001, 0.999]$ (tái cân bằng tỷ lệ các tiêu chí còn lại) để xác định điểm cận dưới và cận trên nhỏ nhất làm thay đổi nhà cung cấp hạng `#1` của TOPSIS, phân loại mức độ nhạy cảm thành *Highly Sensitive*, *Moderately Sensitive*, *Robust*, hoặc *Immune (No Reversal)*.

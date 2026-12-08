@@ -19,5 +19,7 @@ public class AHPComparisonViewModel
     public AHPResultViewModel? Result { get; set; }
 
     public List<AHPTemplateBatchOptionViewModel> TemplateBatches { get; set; } = new();
+
+    public GroupAHPWorkspaceViewModel? GroupWorkspace { get; set; }
 }
 

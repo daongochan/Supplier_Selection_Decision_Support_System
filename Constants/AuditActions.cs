@@ -10,8 +10,13 @@ public static class AuditActions
     public const string StartBatch = "Start Batch";
     public const string CancelBatch = "Cancel Batch";
     public const string SaveEvaluation = "Save Evaluation";
+    public const string ImportEvaluation = "Import Evaluation";
     public const string SaveAHP = "Save AHP";
     public const string CalculateAHP = "Calculate AHP";
+    public const string ManageAHPCommittee = "Manage AHP Committee";
+    public const string SaveExpertAHP = "Save Expert AHP";
+    public const string SubmitExpertAHP = "Submit Expert AHP";
+    public const string AggregateGroupAHP = "Aggregate Group AHP";
     public const string CalculateTOPSIS = "Calculate TOPSIS";
     public const string Approve = "Approve";
     public const string Reject = "Reject";
@@ -33,8 +38,13 @@ public static class AuditActions
         StartBatch,
         CancelBatch,
         SaveEvaluation,
+        ImportEvaluation,
         SaveAHP,
         CalculateAHP,
+        ManageAHPCommittee,
+        SaveExpertAHP,
+        SubmitExpertAHP,
+        AggregateGroupAHP,
         CalculateTOPSIS,
         Approve,
         Reject,

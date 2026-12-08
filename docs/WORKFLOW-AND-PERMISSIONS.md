@@ -41,14 +41,16 @@ stateDiagram-v2
 | Module / Action | `Administrator` | `PurchasingStaff` | `Expert` | `Manager` |
 |---|:---:|:---:|:---:|:---:|
 | **Dashboard (`/Dashboard`)** | Read | Read | Read | Read |
-| **Suppliers (`/Supplier/*`)** | Full CRUD | Full CRUD | — | — |
+| **Suppliers CRUD (`/Supplier/Index`, `Create`, `Edit`, `ToggleStatus`)** | Full CRUD | Full CRUD | — | — |
+| **Supplier Scorecard (`/Supplier/Details/{id}`)** | Read | Read | Read | Read |
 | **Product Groups (`/ProductGroup/*`)** | Full CRUD | Full CRUD | — | — |
 | **Evaluation Criteria (`/Criteria/*`)** | Full CRUD | Full CRUD | — | — |
 | **Batch List & Details (`/EvaluationBatch`)** | Read | Read | Read | Read |
 | **Create / Edit Draft / Clone / Start Batch** | Execute | Execute | — | — |
 | **Cancel Batch** | Execute | — | — | Execute |
-| **Evaluation Scores (`/Evaluation/*`)** | Read & Write | Read & Write | Read & Write | Read |
-| **AHP Weights (`/AHP/*`)** | Read & Write | — | Read & Write | — |
+| **Evaluation Scores, Excel Template & Import (`/Evaluation/*`)** | Read & Write | Read & Write | Read & Write | Read |
+| **AHP Weights & Expert Matrix (`/AHP/*`, `Expert/Save`)** | Read & Write | — | Read & Write | — |
+| **Group AHP Committee & AIJ Aggregation (`Committee/*`)** | Execute | — | — | — |
 | **TOPSIS Calculation (`POST /TOPSIS/Calculate`)** | Execute | — | Execute | — |
 | **TOPSIS Workspace (`GET /TOPSIS`)** | Read | — | Read | — |
 | **Decision & Approval (`GET /DecisionResult`)** | Read | Read | Read | Read |

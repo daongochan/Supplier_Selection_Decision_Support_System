@@ -1793,3 +1793,14 @@
         grid-template-columns: 1fr;
     }
 }
+
+.supplier-name-link {
+    color: var(--ink);
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.supplier-name-link:hover {
+    color: var(--terracotta);
+    text-decoration: underline;
+}

@@ -168,4 +168,141 @@ public class McdmBenchmarkParityTests
             actual.RankByIndex[i].Should().Be(expectedRanks[i]);
         }
     }
+
+    private static System.Text.Json.JsonDocument LoadPhase2BenchmarksDocument()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            var candidate = Path.Combine(dir.FullName, "tools", "verify", "mcdm_benchmarks.json");
+            if (File.Exists(candidate))
+            {
+                return System.Text.Json.JsonDocument.Parse(File.ReadAllText(candidate));
+            }
+            dir = dir.Parent;
+        }
+
+        throw new FileNotFoundException("Could not locate tools/verify/mcdm_benchmarks.json from test output directory.");
+    }
+
+    [Fact]
+    public void GroupAhpAij_MatchesPythonIndependentVerifier_WithinTolerance()
+    {
+        using var doc = LoadPhase2BenchmarksDocument();
+        var bm = doc.RootElement.GetProperty("group_ahp_aij_3x4");
+
+        var m1 = new double[,]
+        {
+            { 1.0, 3.0, 5.0, 7.0 },
+            { 1.0 / 3.0, 1.0, 3.0, 5.0 },
+            { 1.0 / 5.0, 1.0 / 3.0, 1.0, 3.0 },
+            { 1.0 / 7.0, 1.0 / 5.0, 1.0 / 3.0, 1.0 }
+        };
+        var m2 = new double[,]
+        {
+            { 1.0, 2.0, 4.0, 6.0 },
+            { 0.5, 1.0, 2.0, 4.0 },
+            { 0.25, 0.5, 1.0, 2.0 },
+            { 1.0 / 6.0, 0.25, 0.5, 1.0 }
+        };
+        var m3 = new double[,]
+        {
+            { 1.0, 0.5, 5.0, 3.0 },
+            { 2.0, 1.0, 4.0, 3.0 },
+            { 0.2, 0.25, 1.0, 2.0 },
+            { 1.0 / 3.0, 1.0 / 3.0, 0.5, 1.0 }
+        };
+
+        var ahpCalc = new AHPCalculationService();
+        var actual = ahpCalc.CalculateGroupAIJ(new[]
+        {
+            (m1, 0.5),
+            (m2, 0.3),
+            (m3, 0.2)
+        });
+
+        var expectedWeights = bm.GetProperty("weights_geometric_mean").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        for (var j = 0; j < expectedWeights.Length; j++)
+        {
+            actual.AhpResult.Weights[j].Should().BeApproximately(expectedWeights[j], 1e-6);
+        }
+
+        actual.AhpResult.LambdaMax.Should().BeApproximately(bm.GetProperty("lambda_max_gm").GetDouble(), 1e-6);
+        actual.AhpResult.CRValue.Should().BeApproximately(bm.GetProperty("cr_gm").GetDouble(), 1e-6);
+        actual.AhpResult.IsConsistent.Should().Be(bm.GetProperty("is_consistent_gm").GetBoolean());
+        actual.MeanGeometricStdDev.Should().BeApproximately(bm.GetProperty("mean_geometric_std_dev").GetDouble(), 1e-6);
+        actual.MaxGeometricStdDev.Should().BeApproximately(bm.GetProperty("max_geometric_std_dev").GetDouble(), 1e-6);
+        actual.HighDisagreementCount.Should().Be(bm.GetProperty("high_disagreement_count").GetInt32());
+        actual.ConsensusScorePercent.Should().BeApproximately(bm.GetProperty("consensus_score_percent").GetDouble(), 1e-6);
+
+        var expectedPairs = bm.GetProperty("pair_consensus").EnumerateArray().ToList();
+        actual.PairConsensus.Count.Should().Be(expectedPairs.Count);
+        for (var idx = 0; idx < expectedPairs.Count; idx++)
+        {
+            actual.PairConsensus[idx].AggregatedValue.Should().BeApproximately(expectedPairs[idx].GetProperty("aggregated_value").GetDouble(), 1e-6);
+            actual.PairConsensus[idx].GeometricStdDev.Should().BeApproximately(expectedPairs[idx].GetProperty("geometric_std_dev").GetDouble(), 1e-6);
+            actual.PairConsensus[idx].IsHighDisagreement.Should().Be(expectedPairs[idx].GetProperty("is_high_disagreement").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public void CrossValidationAlgorithms_MatchPythonIndependentVerifier_WithinTolerance()
+    {
+        using var doc = LoadPhase2BenchmarksDocument();
+        var bm = doc.RootElement.GetProperty("cross_validation_4x4");
+
+        var dm = new double[,]
+        {
+            { 210.0, 8.8, 12.0, 9.2 },
+            { 185.0, 7.4, 18.0, 8.1 },
+            { 240.0, 9.4, 9.0, 8.9 },
+            { 225.0, 8.1, 15.0, 7.5 }
+        };
+        var ahpWeights = new[] { 0.35, 0.30, 0.20, 0.15 };
+        var types = new[] { "Cost", "Benefit", "Cost", "Benefit" };
+
+        var entropyActual = McdmCrossValidationService.CalculateShannonEntropyWeights(dm, types);
+        var entropyExpected = bm.GetProperty("entropy_weights").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        for (var j = 0; j < entropyExpected.Length; j++)
+        {
+            entropyActual[j].Should().BeApproximately(entropyExpected[j], 1e-6);
+        }
+
+        var hybridActual = McdmCrossValidationService.CalculateHybridWeights(ahpWeights, entropyActual, 0.5);
+        var hybridExpected = bm.GetProperty("hybrid_weights").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        for (var j = 0; j < hybridExpected.Length; j++)
+        {
+            hybridActual[j].Should().BeApproximately(hybridExpected[j], 1e-6);
+        }
+
+        var vikorActual = McdmCrossValidationService.CalculateVikor(dm, ahpWeights, types, 0.5);
+        var vikorBm = bm.GetProperty("vikor");
+        vikorActual.C1AcceptableAdvantage.Should().Be(vikorBm.GetProperty("c1_acceptable_advantage").GetBoolean());
+        vikorActual.C2AcceptableStability.Should().Be(vikorBm.GetProperty("c2_acceptable_stability").GetBoolean());
+
+        var expectedS = vikorBm.GetProperty("s_values").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var expectedR = vikorBm.GetProperty("r_values").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var expectedQ = vikorBm.GetProperty("q_values").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var expectedVikorRanks = vikorBm.GetProperty("ranks").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var expectedCompromise = vikorBm.GetProperty("in_compromise_set").EnumerateArray().Select(e => e.GetBoolean()).ToArray();
+
+        for (var i = 0; i < 4; i++)
+        {
+            vikorActual.Items[i].S.Should().BeApproximately(expectedS[i], 1e-6);
+            vikorActual.Items[i].R.Should().BeApproximately(expectedR[i], 1e-6);
+            vikorActual.Items[i].Q.Should().BeApproximately(expectedQ[i], 1e-6);
+            vikorActual.Items[i].RankNo.Should().Be(expectedVikorRanks[i]);
+            vikorActual.Items[i].InCompromiseSet.Should().Be(expectedCompromise[i]);
+        }
+
+        var topsisCalc = new TOPSISCalculationService();
+        var tAhp = topsisCalc.Calculate(dm, ahpWeights, types);
+        var rAhpNeg = tAhp.RankByIndex.Select(r => -(double)r).ToArray();
+        var rVikorNeg = vikorActual.Items.Select(x => -(double)x.RankNo).ToArray();
+
+        McdmCrossValidationService.ComputeSpearmanRho(rAhpNeg, rVikorNeg)
+            .Should().BeApproximately(bm.GetProperty("spearman_topsis_vs_vikor").GetDouble(), 1e-6);
+        McdmCrossValidationService.ComputeKendallTauB(rAhpNeg, rVikorNeg)
+            .Should().BeApproximately(bm.GetProperty("kendall_topsis_vs_vikor").GetDouble(), 1e-6);
+    }
 }

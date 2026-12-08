@@ -23,4 +23,6 @@ CREATE INDEX IX_Reports_BatchID_GeneratedAt     ON Reports(BatchID, GeneratedAt 
 CREATE INDEX IX_Approvals_BatchID_ApprovalDate  ON Approvals(BatchID, ApprovalDate DESC);
 CREATE INDEX IX_AuditLogs_ActionTime            ON AuditLogs(ActionTime DESC);
 CREATE INDEX IX_BatchRoundSnapshots_Batch       ON BatchRoundSnapshots(BatchID, CreatedAt DESC);
+CREATE INDEX IX_AHPEvaluator_Batch              ON AHPEvaluatorAssignments(BatchID, Status);
+CREATE INDEX IX_AHPEvalComp_Batch_User          ON AHPEvaluatorComparisons(BatchID, UserID);
 GO

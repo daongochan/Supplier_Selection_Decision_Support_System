@@ -4,6 +4,31 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
+## [1.7.0] - 2026-12-08
+
+### Phase 2 — Multi-Expert Group AHP, Excel Evaluation Import, Cross-Method MCDM & Supplier Scorecard
+
+- **Database Schema & Patch Upgrade (`20` tables, `8` triggers, `2` views, `23` indexes):**
+  - Thêm 2 bảng `AHPEvaluatorAssignments` và `AHPEvaluatorComparisons`, trigger `TR_AHPEvaluatorComparisons_ValidateCriteria`, cùng 2 index (`IX_AHPEvaluator_Batch`, `IX_AHPEvalComp_Batch_User`) đồng bộ giữa `database/01_schema.sql`, `database/scripts/Run_All.sql`, các script module (`03_AHP.sql`, `06_Triggers.sql`, `07_Indexes.sql`, `10_Verify_Database.sql`), và `tools/verify/test_production_runner.py`.
+  - Tạo patch idempotent `database/patches/20261208_phase2_group_ahp.sql` để nâng cấp database đang chạy mà không mất dữ liệu; bổ sung fallback `SqlException` (`208`) khi chạy trên DB cũ chưa vá.
+  - Bổ sung entity `AhpevaluatorAssignment`, `AhpevaluatorComparison` và hằng số kiểm toán `AuditActions` (`ManageAHPCommittee`, `SaveExpertAHP`, `SubmitExpertAHP`, `AggregateGroupAHP`, `ImportEvaluation`).
+- **Pillar 1 — Multi-Expert Group AHP (AIJ Geometric Mean + $\sigma_{ij}$ Consensus):**
+  - Bổ sung `AHPCalculationService.CalculateGroupAIJ` tổng hợp ma trận so sánh cặp từ $\ge 2$ chuyên gia theo trung bình nhân có trọng số (AIJ), đồng thời tính độ lệch chuẩn hình học từng cặp $\sigma_{ij}$ (cảnh báo $\sigma_{ij} > 1.5$) và chỉ số đồng thuận hội đồng (`ConsensusScorePercent`).
+  - Xây dựng `GroupAHPService`, `GroupAHPViewModels`, các action `SaveCommittee`, `SaveExpert`, `AggregateCommittee` trong `AHPController`, giao diện tab truy cập chuẩn ARIA trên `Views/AHP/Index.cshtml` + `_PairwiseMatrixCard.cshtml` và reset vòng đánh giá lại (`RequestReevaluationAsync`) cho tiến trình chuyên gia.
+- **Pillar 2 — Evaluation Matrix Excel Template, Import/Preview, Clipboard Paste & Outlier Warnings:**
+  - Bổ sung `EvaluationService.BuildExcelTemplateBytesAsync` (xuất file `.xlsx` kèm điểm hiện có qua ClosedXML), `PreviewImportAsync` / `ImportAndSaveAsync` hỗ trợ `.xlsx`, `.csv`, `.tsv`, dán bảng TSV từ Excel trực tiếp (`wwwroot/js/pages/evaluation.js`), và phát hiện điểm ngoại lai thống kê `DetectColumnOutliers` (cảnh báo tỷ lệ $\ge 5\times$, giá trị `0`, hoặc Modified Z-score $> 3.5$ cho tiêu chí phi-Rating).
+- **Pillar 3 — Critical Weight Thresholds & Cross-Method MCDM Validation:**
+  - Bổ sung `McdmCrossValidationService` tích hợp vào `DecisionResultService` & `Views/DecisionResult/Index.cshtml`:
+    - Tìm ngưỡng trọng số tới hạn (Critical Weight Thresholds) bằng thuật toán chia đôi (bisection) xác định mức thay đổi nhỏ nhất gây đảo hạng `#1`.
+    - Đối chiếu đa phương pháp giữa **AHP-TOPSIS**, **AHP-VIKOR** ($S_i, R_i, Q_i$, kiểm tra $C_1$ Acceptable Advantage & $C_2$ Acceptable Stability), **Hybrid 50/50 TOPSIS**, và **Shannon Entropy TOPSIS** kèm hệ số tương quan hạng **Spearman $\rho$** và **Kendall $\tau_b$**.
+- **Pillar 4 — Supplier Scorecard & Historical Performance Profile:**
+  - Bổ sung `SupplierScorecardViewModel`, `SupplierService.GetScorecardAsync` (thống kê số đợt, Win Rate, thứ hạng trung bình, quỹ đạo $CC_i$, điểm chuẩn tiêu chí theo đúng chiều Cost/Benefit so với trung bình cùng đợt), và màn hình `GET /Supplier/Details/{id}` mở cho cả 4 vai trò trong khi vẫn khóa CRUD `/Supplier` cho `Administrator` & `PurchasingStaff`.
+- **Verification & Automated Tests:**
+  - Mở rộng `tools/verify/verify_mcdm.py` và `McdmBenchmarkParityTests` kiểm chứng parity C# ↔ Python cho Group AHP AIJ, Shannon Entropy, Hybrid 50/50, VIKOR, Spearman $\rho$ và Kendall $\tau_b$.
+  - Bổ sung 4 bộ test mới: `GroupAhpWorkflowTests`, `EvaluationImportAndOutlierTests`, `CrossValidationAndCriticalityTests`, và `SupplierScorecardTests`.
+
+---
+
 ## [1.6.0] - 2026-12-08
 
 ### Phase 1 — Workflow Completeness, Decision Transparency & Executive Reporting

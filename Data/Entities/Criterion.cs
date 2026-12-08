@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -43,6 +43,12 @@ public partial class Criterion
 
     [InverseProperty("CriteriaRow")]
     public virtual ICollection<AhppairwiseComparison> AhppairwiseComparisonCriteriaRows { get; set; } = new List<AhppairwiseComparison>();
+
+    [InverseProperty("CriteriaCol")]
+    public virtual ICollection<AhpevaluatorComparison> AhpevaluatorComparisonCriteriaCols { get; set; } = new List<AhpevaluatorComparison>();
+
+    [InverseProperty("CriteriaRow")]
+    public virtual ICollection<AhpevaluatorComparison> AhpevaluatorComparisonCriteriaRows { get; set; } = new List<AhpevaluatorComparison>();
 
     [InverseProperty("Criteria")]
     public virtual ICollection<EvaluationScore> EvaluationScores { get; set; } = new List<EvaluationScore>();

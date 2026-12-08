@@ -1220,3 +1220,476 @@ strong {
     }
 }
 
+/* =========================================================
+   PHASE 2: GROUP AHP BANNER, TABS, DIALOG & CONSENSUS TABLE
+   ========================================================= */
+
+.ahp-committee-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+    padding: 16px 20px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    background: rgba(59, 130, 246, 0.08);
+}
+
+.ahp-committee-banner-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+    .ahp-committee-banner-info > i {
+        font-size: 20px;
+        color: var(--brand-primary, #1d4ed8);
+        margin-top: 2px;
+    }
+
+.ahp-committee-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.ahp-tabs-shell {
+    margin-bottom: 24px;
+}
+
+.dss-tablist {
+    display: flex;
+    overflow-x: auto;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+    scrollbar-width: thin;
+}
+
+.dss-tab-btn {
+    position: relative;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+    .dss-tab-btn:hover {
+        color: var(--ink);
+    }
+
+    .dss-tab-btn:focus-visible {
+        outline: 2px solid var(--brand-primary, #1d4ed8);
+        outline-offset: -2px;
+    }
+
+    .dss-tab-btn[aria-selected="true"] {
+        color: var(--brand-primary, #1d4ed8);
+    }
+
+        .dss-tab-btn[aria-selected="true"]::after {
+            content: "";
+            position: absolute;
+            inset: auto 0 0;
+            border-block-end: 3px solid var(--brand-primary, #1d4ed8);
+        }
+
+.dss-tabpanel-body {
+    padding: 0;
+}
+
+.ahp-committee-card {
+    margin-bottom: 20px;
+}
+
+.ahp-committee-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 20px 24px;
+    border-bottom: 1px solid var(--border);
+}
+
+    .ahp-committee-card-header .section-title {
+        margin: 0;
+    }
+
+.ahp-cr-pill {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+    .ahp-cr-pill.is-ok {
+        background: var(--sage-soft);
+        color: var(--sage-dark);
+    }
+
+    .ahp-cr-pill.is-warn {
+        background: var(--danger-soft);
+        color: var(--terracotta);
+    }
+
+.ahp-consensus-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    padding: 18px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--canvas-soft);
+}
+
+.ahp-consensus-table-wrap {
+    padding: 18px 24px 24px;
+    border-top: 1px solid var(--border);
+}
+
+.ahp-consensus-subtitle {
+    margin: 0 0 12px;
+    font-family: var(--font-serif);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.ahp-consensus-table-region {
+    overflow: auto;
+    max-inline-size: 100%;
+    max-block-size: min(500px, 72vh);
+    container-type: inline-size;
+}
+
+    .ahp-consensus-table-region:focus-visible {
+        outline: 2px solid var(--brand-primary, #1d4ed8);
+        outline-offset: -2px;
+    }
+
+.ahp-consensus-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    --label-1: "Criteria Pair";
+    --label-2: "Expert Judgments";
+    --label-3: "AIJ Consensus";
+    --label-4: "Dispersion";
+    --label-5: "Agreement Status";
+}
+
+    .ahp-consensus-table thead {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+    }
+
+    .ahp-consensus-table tbody th {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: var(--surface);
+        text-align: left;
+    }
+
+@container (width < 600px) {
+    .ahp-consensus-table,
+    .ahp-consensus-table thead,
+    .ahp-consensus-table tbody,
+    .ahp-consensus-table tr,
+    .ahp-consensus-table th,
+    .ahp-consensus-table td {
+        display: block;
+    }
+
+    .ahp-consensus-table thead {
+        display: none;
+    }
+
+    .ahp-consensus-table tr {
+        margin-block-end: 14px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+    }
+
+    .ahp-consensus-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--canvas-soft);
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .ahp-consensus-table td {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-soft);
+        text-align: left !important;
+    }
+
+    .ahp-consensus-table td:last-child {
+        border-bottom: none;
+    }
+
+    .ahp-consensus-table td:nth-child(2)::before {
+        content: var(--label-2) ": ";
+        font-weight: 600;
+        color: var(--muted);
+    }
+
+    .ahp-consensus-table td:nth-child(3)::before {
+        content: var(--label-3) ": ";
+        font-weight: 600;
+        color: var(--muted);
+    }
+
+    .ahp-consensus-table td:nth-child(4)::before {
+        content: var(--label-4) ": ";
+        font-weight: 600;
+        color: var(--muted);
+    }
+
+    .ahp-consensus-table td:nth-child(5)::before {
+        content: var(--label-5) ": ";
+        font-weight: 600;
+        color: var(--muted);
+    }
+}
+
+.ahp-disagreement-row td,
+.ahp-disagreement-row th {
+    background: rgba(245, 158, 11, 0.09) !important;
+}
+
+.ahp-expert-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ahp-expert-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--canvas-soft);
+    border: 1px solid var(--border-soft);
+    font-size: 12px;
+}
+
+.ahp-disagreement-badge {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(217, 119, 6, 0.16);
+    color: #b45309;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.ahp-agreement-badge {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.ahp-consensus-pending {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 16px 24px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.ahp-expert-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--canvas-soft);
+}
+
+    .ahp-expert-bar strong {
+        display: block;
+        color: var(--ink);
+        font-family: var(--font-serif);
+        font-size: 15px;
+    }
+
+.ahp-expert-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+/* Native accessible Modal Dialog */
+dialog.dss-native-dialog {
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 24px 48px rgba(15, 23, 42, 0.25);
+    max-width: min(640px, calc(100vw - 32px));
+    width: 100%;
+    margin: auto;
+}
+
+    dialog.dss-native-dialog[open] {
+        display: grid;
+    }
+
+    dialog.dss-native-dialog:modal {
+        overscroll-behavior: contain;
+    }
+
+    dialog.dss-native-dialog::backdrop {
+        background: rgba(15, 23, 42, 0.55);
+        overflow: hidden;
+        overscroll-behavior: contain;
+    }
+
+.dss-dialog-card {
+    padding: 24px;
+}
+
+.dss-dialog-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 10px;
+}
+
+.dss-dialog-title {
+    margin: 2px 0 0;
+    font-family: var(--font-serif);
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.dss-dialog-close-btn {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--muted);
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+    .dss-dialog-close-btn:focus-visible {
+        outline: 2px solid var(--brand-primary, #1d4ed8);
+        outline-offset: 2px;
+    }
+
+.dss-dialog-lead {
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.ahp-dialog-member-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+    margin-bottom: 20px;
+    padding-right: 4px;
+}
+
+.ahp-dialog-member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--canvas-soft);
+}
+
+.ahp-dialog-member-select {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+    .ahp-dialog-member-select label {
+        display: flex;
+        flex-direction: column;
+        cursor: pointer;
+    }
+
+    .ahp-dialog-member-select label strong {
+        font-size: 14px;
+        color: var(--ink);
+    }
+
+    .ahp-dialog-member-select label span {
+        font-size: 12px;
+        color: var(--muted);
+    }
+
+.ahp-dialog-member-weight {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+    .ahp-dialog-member-weight label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+    }
+
+    .ahp-dialog-member-weight input {
+        width: 84px;
+        height: 36px;
+    }
+
+.dss-dialog-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+@media (max-width: 900px) {
+    .ahp-consensus-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+

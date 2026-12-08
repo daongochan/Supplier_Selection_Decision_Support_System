@@ -571,4 +571,260 @@ public class SupplierService
 
         return true;
     }
+
+
+    // =========================================================
+    // SUPPLIER SCORECARD & HISTORICAL PROFILE
+    // =========================================================
+
+    public async Task<SupplierScorecardViewModel?> GetScorecardAsync(
+        int supplierId)
+    {
+        var supplier = await _context.Suppliers
+            .AsNoTracking()
+            .Include(x => x.Groups)
+            .FirstOrDefaultAsync(x => x.SupplierId == supplierId);
+
+        if (supplier == null)
+        {
+            return null;
+        }
+
+        var batches = await _context.EvaluationBatches
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(b => b.Group)
+            .Include(b => b.Suppliers)
+            .Include(b => b.Criteria)
+            .Include(b => b.TopsisResults)
+            .Include(b => b.Approvals)
+            .Include(b => b.EvaluationScores)
+            .Where(b => b.Suppliers.Any(s => s.SupplierId == supplierId))
+            .OrderBy(b => b.CompletedAt ?? b.CreatedAt)
+            .ThenBy(b => b.BatchId)
+            .ToListAsync();
+
+        var trendPoints = new List<SupplierScorecardTrendPoint>();
+        var batchHistory = new List<SupplierBatchHistoryItem>();
+        var criterionObs = new Dictionary<int, (Criterion Criterion, List<(decimal SupplierScore, decimal PeerAvg, double NormalizedPercent)> Items)>();
+
+        foreach (var batch in batches)
+        {
+            var supplierTopsis = batch.TopsisResults
+                .FirstOrDefault(r => r.SupplierId == supplierId);
+
+            var latestFinalApproval = batch.Approvals
+                .Where(a => a.IsFinal)
+                .OrderByDescending(a => a.ApprovalDate)
+                .ThenByDescending(a => a.ApprovalId)
+                .FirstOrDefault();
+
+            var isWinner = latestFinalApproval != null &&
+                           string.Equals(latestFinalApproval.Status, ApprovalStatus.Approved, StringComparison.OrdinalIgnoreCase) &&
+                           latestFinalApproval.SelectedSupplierId == supplierId;
+
+            if (supplierTopsis != null)
+            {
+                trendPoints.Add(new SupplierScorecardTrendPoint
+                {
+                    BatchId = batch.BatchId,
+                    BatchCode = batch.BatchCode,
+                    BatchName = batch.BatchName,
+                    RecordedAt = batch.CompletedAt ?? batch.CreatedAt,
+                    RankNo = supplierTopsis.RankNo,
+                    TotalCompetitors = Math.Max(batch.TopsisResults.Count, batch.Suppliers.Count),
+                    ClosenessCoefficient = supplierTopsis.ClosenessCoefficient,
+                    IsWinner = isWinner
+                });
+            }
+
+            string outcomeLabel;
+            if (isWinner)
+            {
+                outcomeLabel = "Selected Winner";
+            }
+            else if (string.Equals(batch.Status, BatchStatus.Cancelled, StringComparison.OrdinalIgnoreCase))
+            {
+                outcomeLabel = "Cancelled";
+            }
+            else if (supplierTopsis != null)
+            {
+                outcomeLabel = $"Ranked #{supplierTopsis.RankNo}";
+            }
+            else
+            {
+                outcomeLabel = "In Progress";
+            }
+
+            batchHistory.Add(new SupplierBatchHistoryItem
+            {
+                BatchId = batch.BatchId,
+                BatchCode = batch.BatchCode,
+                BatchName = batch.BatchName,
+                ProductGroupName = batch.Group != null
+                    ? $"{batch.Group.GroupCode} — {batch.Group.GroupName}"
+                    : "General",
+                BatchStatus = batch.Status,
+                CreatedAt = batch.CreatedAt,
+                CompletedAt = batch.CompletedAt,
+                TotalSuppliersInBatch = batch.Suppliers.Count,
+                RankNo = supplierTopsis?.RankNo,
+                ClosenessCoefficient = supplierTopsis?.ClosenessCoefficient,
+                IsFinalWinner = isWinner,
+                OutcomeLabel = outcomeLabel
+            });
+
+            var criteriaById = batch.Criteria.ToDictionary(c => c.CriteriaId);
+            foreach (var supScore in batch.EvaluationScores.Where(s => s.SupplierId == supplierId))
+            {
+                if (!criteriaById.TryGetValue(supScore.CriteriaId, out var criterion))
+                {
+                    continue;
+                }
+
+                var peerScores = batch.EvaluationScores
+                    .Where(s => s.CriteriaId == supScore.CriteriaId)
+                    .Select(s => s.ScoreValue)
+                    .ToList();
+
+                if (peerScores.Count == 0)
+                {
+                    continue;
+                }
+
+                var peerAvg = peerScores.Average();
+                var minVal = peerScores.Min();
+                var maxVal = peerScores.Max();
+                var isCost = string.Equals(criterion.CriteriaType, CriteriaType.Cost, StringComparison.OrdinalIgnoreCase);
+
+                double normalized;
+                if (maxVal > minVal)
+                {
+                    normalized = isCost
+                        ? (double)(maxVal - supScore.ScoreValue) / (double)(maxVal - minVal) * 100.0
+                        : (double)(supScore.ScoreValue - minVal) / (double)(maxVal - minVal) * 100.0;
+                }
+                else
+                {
+                    normalized = 50.0;
+                }
+
+                if (!criterionObs.TryGetValue(criterion.CriteriaId, out var bucket))
+                {
+                    bucket = (criterion, new List<(decimal, decimal, double)>());
+                    criterionObs[criterion.CriteriaId] = bucket;
+                }
+                else
+                {
+                    criterionObs[criterion.CriteriaId] = (criterion, bucket.Items);
+                }
+
+                criterionObs[criterion.CriteriaId].Items.Add((supScore.ScoreValue, peerAvg, normalized));
+            }
+        }
+
+        var criterionBenchmarks = new List<SupplierCriterionBenchmark>();
+        foreach (var kv in criterionObs.Values)
+        {
+            var supAvg = Math.Round(kv.Items.Average(x => x.SupplierScore), 4);
+            var peerAvg = Math.Round(kv.Items.Average(x => x.PeerAvg), 4);
+            var normPct = Math.Round(kv.Items.Average(x => x.NormalizedPercent), 1);
+            var isCost = string.Equals(kv.Criterion.CriteriaType, CriteriaType.Cost, StringComparison.OrdinalIgnoreCase);
+
+            double deltaPct;
+            if (Math.Abs(peerAvg) > 0.000001m)
+            {
+                deltaPct = isCost
+                    ? (double)(peerAvg - supAvg) / (double)Math.Abs(peerAvg) * 100.0
+                    : (double)(supAvg - peerAvg) / (double)Math.Abs(peerAvg) * 100.0;
+            }
+            else if (supAvg == peerAvg)
+            {
+                deltaPct = 0.0;
+            }
+            else
+            {
+                var sign = supAvg > peerAvg ? 100.0 : -100.0;
+                deltaPct = isCost ? -sign : sign;
+            }
+
+            deltaPct = Math.Round(deltaPct, 1);
+            var standing = deltaPct >= 3.0
+                ? "Outperforming"
+                : deltaPct <= -3.0
+                    ? "Needs Attention"
+                    : "On Par";
+
+            criterionBenchmarks.Add(new SupplierCriterionBenchmark
+            {
+                CriteriaId = kv.Criterion.CriteriaId,
+                CriteriaCode = kv.Criterion.CriteriaCode,
+                CriteriaName = kv.Criterion.CriteriaName,
+                CriteriaType = kv.Criterion.CriteriaType,
+                Unit = kv.Criterion.Unit,
+                BatchObservations = kv.Items.Count,
+                SupplierAverageScore = supAvg,
+                PeerAverageScore = peerAvg,
+                NormalizedPerformancePercent = normPct,
+                DeltaVsPeerPercent = deltaPct,
+                Standing = standing
+            });
+        }
+
+        var rankedCount = trendPoints.Count;
+        var approvedWins = batchHistory.Count(x => x.IsFinalWinner);
+        decimal? closenessDelta = null;
+        var trendDirection = "InsufficientData";
+
+        if (rankedCount >= 2)
+        {
+            var delta = trendPoints[^1].ClosenessCoefficient - trendPoints[^2].ClosenessCoefficient;
+            closenessDelta = Math.Round(delta, 4);
+            trendDirection = delta >= 0.015m
+                ? "Up"
+                : delta <= -0.015m
+                    ? "Down"
+                    : "Stable";
+        }
+
+        return new SupplierScorecardViewModel
+        {
+            SupplierId = supplier.SupplierId,
+            SupplierCode = supplier.SupplierCode,
+            SupplierName = supplier.SupplierName,
+            Status = supplier.Status,
+            BusinessField = supplier.BusinessField,
+            ContactPerson = supplier.ContactPerson,
+            Email = supplier.Email,
+            Phone = supplier.Phone,
+            Address = supplier.Address,
+            TaxCode = supplier.TaxCode,
+            Website = supplier.Website,
+            PaymentTerms = supplier.PaymentTerms,
+            CreatedAt = supplier.CreatedAt,
+            UpdatedAt = supplier.UpdatedAt,
+            ProductGroups = supplier.Groups
+                .OrderBy(g => g.GroupCode)
+                .Select(g => $"{g.GroupCode} — {g.GroupName}")
+                .ToList(),
+            TotalBatchesParticipated = batches.Count,
+            RankedBatchCount = rankedCount,
+            ApprovedWinsCount = approvedWins,
+            WinRatePercent = rankedCount > 0 ? Math.Round(approvedWins * 100.0 / rankedCount, 1) : 0.0,
+            AverageRank = rankedCount > 0 ? Math.Round(trendPoints.Average(x => (decimal)x.RankNo), 2) : null,
+            AverageCloseness = rankedCount > 0 ? Math.Round(trendPoints.Average(x => x.ClosenessCoefficient), 4) : null,
+            LatestCloseness = rankedCount > 0 ? trendPoints[^1].ClosenessCoefficient : null,
+            ClosenessDelta = closenessDelta,
+            TrendDirection = trendDirection,
+            TrendPoints = trendPoints,
+            CriterionBenchmarks = criterionBenchmarks
+                .OrderByDescending(c => c.NormalizedPerformancePercent)
+                .ThenBy(c => c.CriteriaCode)
+                .ToList(),
+            BatchHistory = batchHistory
+                .OrderByDescending(b => b.CreatedAt)
+                .ThenByDescending(b => b.BatchId)
+                .ToList()
+        };
+    }
 }

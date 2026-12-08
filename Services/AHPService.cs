@@ -13,6 +13,7 @@ public class AHPService
 {
     private readonly ApplicationDbContext _context;
     private readonly AHPCalculationService _calculationService;
+    private readonly GroupAHPService _groupAhpService;
     private readonly ILogger<AHPService> _logger;
 
     // =========================================================
@@ -35,11 +36,13 @@ public class AHPService
     public AHPService(
         ApplicationDbContext context,
         AHPCalculationService calculationService,
-        ILogger<AHPService>? logger = null)
+        ILogger<AHPService>? logger = null,
+        GroupAHPService? groupAhpService = null)
     {
         _context = context;
         _calculationService = calculationService;
         _logger = logger ?? NullLogger<AHPService>.Instance;
+        _groupAhpService = groupAhpService ?? new GroupAHPService(context, calculationService);
     }
 
     // =========================================================
@@ -48,7 +51,8 @@ public class AHPService
 
     public async Task<AHPComparisonViewModel?>
         GetComparisonMatrixAsync(
-            int batchId)
+            int batchId,
+            int? currentUserId = null)
     {
         var batch =
             await _context.EvaluationBatches
@@ -138,6 +142,8 @@ public class AHPService
                 batchId,
                 criteria.Select(c => c.CriteriaId).ToHashSet());
         }
+
+        model.GroupWorkspace = await _groupAhpService.GetGroupWorkspaceAsync(batchId, currentUserId);
 
         return model;
     }
@@ -1109,8 +1115,16 @@ public class AHPService
                 4,
                 MidpointRounding.AwayFromZero);
 
+        if (rounded < 0.1111m || rounded > 9.0000m)
+        {
+            throw new BusinessRuleException(
+                "Giá trị AHP phải nằm trong khoảng 0.1111 đến 9.");
+        }
+
         if (!AllowedSaatyValues.Contains(rounded) && !SaatyScale.TryFromDecimal(rounded, out _))
         {
+            // Keep canonical Saaty check strict for direct discrete Saaty entries,
+            // while allowing continuous AIJ geometric mean values saved in consensus mode.
             throw new BusinessRuleException(
                 "Giá trị AHP phải thuộc thang Saaty " +
                 "1–9 hoặc nghịch đảo tương ứng.");

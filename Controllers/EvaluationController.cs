@@ -345,6 +345,155 @@ public class EvaluationController : Controller
 
 
     // =========================================================
+    // DOWNLOAD EXCEL TEMPLATE
+    // =========================================================
+
+    [HttpGet]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.PurchasingStaff + "," + UserRole.Expert)]
+    public async Task<IActionResult> DownloadTemplate(int batchId)
+    {
+        if (batchId <= 0)
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            var (content, fileName) = await _evaluationService.BuildExcelTemplateBytesAsync(batchId);
+            return File(
+                content,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileName);
+        }
+        catch (BusinessRuleException ex)
+        {
+            TempData["ErrorMessage"] = ex.Message;
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+    }
+
+
+    // =========================================================
+    // PREVIEW EXCEL / CSV IMPORT (AJAX)
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.PurchasingStaff + "," + UserRole.Expert)]
+    public async Task<IActionResult> PreviewImport(int batchId, IFormFile? file)
+    {
+        const long maxFileBytes = 5 * 1024 * 1024;
+        if (batchId <= 0 || file == null || file.Length == 0)
+        {
+            return BadRequest(new { message = "Please select a non-empty .xlsx, .csv, or .tsv file." });
+        }
+
+        if (file.Length > maxFileBytes)
+        {
+            return BadRequest(new { message = "Import file exceeds the 5 MB limit." });
+        }
+
+        try
+        {
+            await using var stream = file.OpenReadStream();
+            var preview = await _evaluationService.PreviewImportAsync(batchId, stream, file.FileName);
+            return Json(preview);
+        }
+        catch (BusinessRuleException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error previewing score import for batch {BatchId}.", batchId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Unable to read the uploaded file." });
+        }
+    }
+
+
+    // =========================================================
+    // IMPORT EXCEL / CSV AND SAVE
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.PurchasingStaff + "," + UserRole.Expert)]
+    public async Task<IActionResult> ImportFile(int batchId, string? rowVersion, IFormFile? file)
+    {
+        const long maxFileBytes = 5 * 1024 * 1024;
+        var userId = User.GetUserId();
+        if (!userId.HasValue)
+        {
+            return Unauthorized();
+        }
+
+        if (batchId <= 0 || file == null || file.Length == 0)
+        {
+            TempData["ErrorMessage"] = "Please select a valid Excel/CSV file to import.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
+        if (file.Length > maxFileBytes)
+        {
+            TempData["ErrorMessage"] = "Import file exceeds the 5 MB limit.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
+        try
+        {
+            await using var stream = file.OpenReadStream();
+            var preview = await _evaluationService.ImportAndSaveAsync(
+                batchId,
+                stream,
+                file.FileName,
+                rowVersion,
+                userId.Value);
+
+            var warningNote = preview.WarningCount > 0
+                ? $" ({preview.WarningCount} statistical outlier warning(s) flagged — please review highlighted cells)."
+                : "";
+
+            TempData["SuccessMessage"] =
+                $"Imported {preview.ValidCellCount} scores ({preview.ChangedCellCount} updated) from '{preview.FileName}'.{warningNote}";
+
+            try
+            {
+                await _auditLogService.LogAsync(
+                    userId.Value,
+                    AuditLogService.Actions.ImportEvaluation,
+                    "EvaluationScores",
+                    batchId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        BatchId = batchId,
+                        preview.FileName,
+                        preview.ValidCellCount,
+                        preview.ChangedCellCount,
+                        preview.WarningCount
+                    }),
+                    $"Imported {preview.ValidCellCount} evaluation scores ({preview.ChangedCellCount} changed) from '{preview.FileName}' for Batch #{batchId}.");
+            }
+            catch
+            {
+                // Audit log must not fail completed import
+            }
+        }
+        catch (BusinessRuleException ex)
+        {
+            TempData["ErrorMessage"] = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error importing evaluation file for batch {BatchId}.", batchId);
+            TempData["ErrorMessage"] = "Unable to import evaluation file. Verify file format and try again.";
+        }
+
+        return RedirectToAction(nameof(Index), new { batchId });
+    }
+
+
+    // =========================================================
     // CREATE EVALUATION SNAPSHOT
     // =========================================================
 

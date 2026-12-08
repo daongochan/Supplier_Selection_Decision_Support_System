@@ -11,7 +11,11 @@ namespace SupplierSelectionDSS.Controllers;
     Roles =
         UserRole.Administrator +
         "," +
-        UserRole.PurchasingStaff)]
+        UserRole.PurchasingStaff +
+        "," +
+        UserRole.Expert +
+        "," +
+        UserRole.Manager)]
 public class SupplierController : Controller
 {
     private readonly SupplierService _supplierService;
@@ -38,6 +42,11 @@ public class SupplierController : Controller
     // =========================================================
 
     [HttpGet]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public async Task<IActionResult> Index(
         string? keyword,
         string status = "All",
@@ -126,10 +135,36 @@ public class SupplierController : Controller
 
 
     // =========================================================
+    // SUPPLIER SCORECARD (DETAILS)
+    // =========================================================
+
+    [HttpGet]
+    public async Task<IActionResult> Details(
+        int id)
+    {
+        var model =
+            await _supplierService
+                .GetScorecardAsync(id);
+
+        if (model == null)
+        {
+            return NotFound();
+        }
+
+        return View(model);
+    }
+
+
+    // =========================================================
     // CREATE - GET
     // =========================================================
 
     [HttpGet]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public IActionResult Create()
     {
         return View(
@@ -143,6 +178,11 @@ public class SupplierController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public async Task<IActionResult> Create(
         SupplierFormViewModel model)
     {
@@ -244,6 +284,11 @@ public class SupplierController : Controller
     // =========================================================
 
     [HttpGet]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public async Task<IActionResult> Edit(
         int id)
     {
@@ -307,6 +352,11 @@ public class SupplierController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public async Task<IActionResult> Edit(
         SupplierFormViewModel model)
     {
@@ -432,6 +482,11 @@ public class SupplierController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    [Authorize(
+        Roles =
+            UserRole.Administrator +
+            "," +
+            UserRole.PurchasingStaff)]
     public async Task<IActionResult> ToggleStatus(
         int id)
     {

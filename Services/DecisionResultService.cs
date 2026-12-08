@@ -13,6 +13,7 @@ public class DecisionResultService
 {
     private readonly ApplicationDbContext _context;
     private readonly TOPSISService _topsisService;
+    private readonly McdmCrossValidationService _crossValidationService;
     private readonly ILogger<DecisionResultService> _logger;
 
     private static readonly System.Text.Json.JsonSerializerOptions SnapshotJsonOptions = new()
@@ -24,11 +25,13 @@ public class DecisionResultService
     public DecisionResultService(
         ApplicationDbContext context,
         TOPSISService topsisService,
-        ILogger<DecisionResultService>? logger = null)
+        ILogger<DecisionResultService>? logger = null,
+        McdmCrossValidationService? crossValidationService = null)
     {
         _context = context;
         _topsisService = topsisService;
         _logger = logger ?? NullLogger<DecisionResultService>.Instance;
+        _crossValidationService = crossValidationService ?? new McdmCrossValidationService(new TOPSISCalculationService());
     }
 
 
@@ -217,6 +220,11 @@ public class DecisionResultService
                 model.SensitivityAnalysis = liveTopsisWs.SensitivityAnalysis;
                 model.WhatIfData = BuildWhatIfFromWorkspace(liveTopsisWs);
             }
+        }
+
+        if (model.WhatIfData != null)
+        {
+            model.CrossValidation = _crossValidationService.Analyze(model.WhatIfData);
         }
 
 
@@ -727,6 +735,33 @@ public class DecisionResultService
                 if (evaluationScores.Any())
                 {
                     _context.EvaluationScores.RemoveRange(evaluationScores);
+                }
+
+                // Reset committee evaluator progress for the new evaluation round (schema-safe for unpatched SQL DBs)
+                try
+                {
+                    var groupComparisons = await _context.AhpevaluatorComparisons
+                        .Where(x => x.BatchId == batchId)
+                        .ToListAsync();
+                    if (groupComparisons.Any())
+                    {
+                        _context.AhpevaluatorComparisons.RemoveRange(groupComparisons);
+                    }
+
+                    var groupAssignments = await _context.AhpevaluatorAssignments
+                        .Where(x => x.BatchId == batchId)
+                        .ToListAsync();
+                    foreach (var assign in groupAssignments)
+                    {
+                        assign.Status = GroupAHPService.StatusAssigned;
+                        assign.SubmittedAt = null;
+                        assign.IndividualCr = null;
+                        assign.IsConsistent = null;
+                    }
+                }
+                catch (Exception ex) when (GroupAHPService.IsSchemaMissingException(ex))
+                {
+                    // Legacy DB without Phase 2 Group AHP tables
                 }
 
                 var approval =

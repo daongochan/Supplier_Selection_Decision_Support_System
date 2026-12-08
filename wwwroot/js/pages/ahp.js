@@ -1,6 +1,7 @@
 /**
  * AHP Matrix Interactive Pairwise Scale Selection, Reciprocal Calculations,
- * Live RGMM Consistency Preview, Inconsistency Repair Suggestions & Template Loader.
+ * Live RGMM Consistency Preview, Inconsistency Repair Suggestions,
+ * Template Loader & Group AHP Tabs/Dialog Controls.
  * Canonical Saaty scale: 1/9, 1/8, 1/7, 1/6, 1/5, 1/4, 1/3, 1/2, 1, 2, 3, 4, 5, 6, 7, 8, 9
  */
 (function () {
@@ -84,26 +85,64 @@
         15: 1.59
     };
 
+    function parseScaleValue(code) {
+        if (!code) return null;
+        const trimmed = String(code).trim();
+        if (!trimmed) return null;
+        if (Object.prototype.hasOwnProperty.call(DECIMAL_MAP, trimmed)) {
+            return DECIMAL_MAP[trimmed];
+        }
+        if (trimmed.indexOf("/") > 0) {
+            const parts = trimmed.split("/");
+            const num = Number(parts[0]);
+            const den = Number(parts[1]);
+            if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+                const ratio = num / den;
+                return ratio > 0 ? ratio : null;
+            }
+        }
+        const parsed = Number(trimmed);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+
+    function formatReciprocalCode(code) {
+        if (!code) return "—";
+        if (Object.prototype.hasOwnProperty.call(RECIPROCAL_MAP, code)) {
+            return RECIPROCAL_MAP[code];
+        }
+        const num = parseScaleValue(code);
+        if (!num || num <= 0) return "—";
+        const inv = 1.0 / num;
+        return inv >= 1 ? inv.toFixed(2) : inv.toFixed(4);
+    }
+
     function getComparisonExplanation(rowName, colName, code) {
-        if (!code || !RECIPROCAL_MAP[code]) return "";
+        if (!code) return "";
         if (code === "1") {
             return "'" + rowName + "' and '" + colName + "' are equally important (1)";
         }
-        if (DECIMAL_MAP[code] > 1) {
-            const intensity = INTENSITY_MAP[code] || "more";
-            return "'" + rowName + "' is " + intensity + " more important than '" + colName + "' (" + code + ")";
-        } else {
+        if (RECIPROCAL_MAP[code]) {
+            if (DECIMAL_MAP[code] > 1) {
+                const intensity = INTENSITY_MAP[code] || "more";
+                return "'" + rowName + "' is " + intensity + " more important than '" + colName + "' (" + code + ")";
+            }
             const reciprocalCode = RECIPROCAL_MAP[code];
             const intensity = INTENSITY_MAP[reciprocalCode] || "more";
             return "'" + colName + "' is " + intensity + " more important than '" + rowName + "' (" + reciprocalCode + ")";
         }
+
+        const val = parseScaleValue(code);
+        if (!val) return "";
+        if (val > 1) {
+            return "Group AIJ: '" + rowName + "' weighted geometric mean " + val.toFixed(2) + "× '" + colName + "'";
+        }
+        return "Group AIJ: '" + colName + "' weighted geometric mean " + (1 / val).toFixed(2) + "× '" + rowName + "'";
     }
 
     function calculateAhpFromMatrix(matrix) {
         const n = matrix.length;
         if (n === 0) return null;
 
-        // 1. RGMM geometric means: exp(mean(log(a_ij)))
         const geom = new Array(n);
         let geomSum = 0;
         for (let i = 0; i < n; i++) {
@@ -118,10 +157,8 @@
         }
         if (!Number.isFinite(geomSum) || geomSum <= 1e-12) return null;
 
-        // 2. Normalize weights
         const weights = geom.map(g => g / geomSum);
 
-        // 3. Weighted sum & consistency vector
         let lambdaSum = 0;
         for (let i = 0; i < n; i++) {
             let aw = 0;
@@ -136,15 +173,7 @@
         const ci = n <= 1 ? 0.0 : (lambdaMax - n) / (n - 1);
         const ri = Object.prototype.hasOwnProperty.call(RANDOM_INDEX, n) ? RANDOM_INDEX[n] : null;
         if (ri === null) {
-            return {
-                n,
-                weights,
-                lambdaMax,
-                ci,
-                ri: null,
-                cr: null,
-                isConsistent: null
-            };
+            return { n, weights, lambdaMax, ci, ri: null, cr: null, isConsistent: null };
         }
 
         const cr = (n <= 2 || ri <= 0.0) ? 0.0 : ci / ri;
@@ -235,12 +264,12 @@
         return candidates.slice(0, 3);
     }
 
-    document.addEventListener("DOMContentLoaded", function () {
-        const form = document.getElementById("ahpForm");
-        const selects = Array.from(document.querySelectorAll(".ahp-select"));
+    function initAhpMatrixForm(form, bindTemplateLoader) {
+        const selects = Array.from(form.querySelectorAll(".ahp-select"));
+        if (!selects.length) return;
 
         let criteria = [];
-        if (form && form.getAttribute("data-criteria")) {
+        if (form.getAttribute("data-criteria")) {
             try {
                 criteria = JSON.parse(form.getAttribute("data-criteria") || "[]");
             } catch (e) {
@@ -248,20 +277,20 @@
             }
         }
 
-        const totalPairsAttr = form ? Number(form.getAttribute("data-total-pairs") || "0") : 0;
+        const totalPairsAttr = Number(form.getAttribute("data-total-pairs") || "0");
         const totalPairs = totalPairsAttr > 0 ? totalPairsAttr : selects.length;
-        const canEdit = !form || form.getAttribute("data-can-edit") !== "false";
+        const canEdit = form.getAttribute("data-can-edit") !== "false";
 
-        const unsavedBadge = document.getElementById("ahpUnsavedBadge");
-        const liveStatusBadge = document.getElementById("ahpLiveStatusBadge");
-        const livePairsEl = document.getElementById("ahpLivePairs");
-        const liveLambdaEl = document.getElementById("ahpLiveLambda");
-        const liveCiEl = document.getElementById("ahpLiveCi");
-        const liveRiEl = document.getElementById("ahpLiveRi");
-        const liveCrEl = document.getElementById("ahpLiveCr");
-        const liveWeightsEl = document.getElementById("ahpLiveWeights");
-        const repairPanel = document.getElementById("ahpRepairPanel");
-        const repairList = document.getElementById("ahpRepairList");
+        const unsavedBadge = form.querySelector(".js-ahp-unsaved");
+        const liveStatusBadge = form.querySelector(".js-ahp-live-status");
+        const livePairsEl = form.querySelector(".js-ahp-pairs");
+        const liveLambdaEl = form.querySelector(".js-ahp-lambda");
+        const liveCiEl = form.querySelector(".js-ahp-ci");
+        const liveRiEl = form.querySelector(".js-ahp-ri");
+        const liveCrEl = form.querySelector(".js-ahp-cr");
+        const liveWeightsEl = form.querySelector(".js-ahp-weights");
+        const repairPanel = form.querySelector(".js-ahp-repair-panel");
+        const repairList = form.querySelector(".js-ahp-repair-list");
 
         const initialValues = new Map();
         selects.forEach(function (sel) {
@@ -284,7 +313,7 @@
         }
 
         function clearCellHighlights() {
-            document.querySelectorAll(".ahp-cell-inconsistent").forEach(function (td) {
+            form.querySelectorAll(".ahp-cell-inconsistent").forEach(function (td) {
                 td.classList.remove("ahp-cell-inconsistent");
             });
         }
@@ -292,7 +321,7 @@
         function highlightInconsistentCells(suggestions) {
             clearCellHighlights();
             suggestions.forEach(function (s) {
-                const td = document.querySelector(
+                const td = form.querySelector(
                     'td[data-cell-row="' + s.rowId + '"][data-cell-col="' + s.colId + '"]'
                 );
                 if (td) {
@@ -402,14 +431,17 @@
             if (!liveStatusBadge || !criteria.length) return;
 
             let completedPairs = 0;
-            const selectMap = new Map();
+            const valueMap = new Map();
+            const codeMap = new Map();
             selects.forEach(function (sel) {
                 const code = sel.value.trim();
+                const parsed = parseScaleValue(code);
                 const r = sel.getAttribute("data-row-id");
                 const c = sel.getAttribute("data-col-id");
-                if (code && DECIMAL_MAP[code]) {
+                if (parsed) {
                     completedPairs++;
-                    selectMap.set(r + "_" + c, code);
+                    valueMap.set(r + "_" + c, parsed);
+                    codeMap.set(r + "_" + c, code);
                 }
             });
 
@@ -437,11 +469,12 @@
                 for (let j = i + 1; j < n; j++) {
                     const rowId = String(criteria[i].id);
                     const colId = String(criteria[j].id);
-                    const code = selectMap.get(rowId + "_" + colId);
-                    if (!code || !DECIMAL_MAP[code]) return;
-                    const recipCode = RECIPROCAL_MAP[code];
-                    matrix[i][j] = DECIMAL_MAP[code];
-                    matrix[j][i] = DECIMAL_MAP[recipCode];
+                    const val = valueMap.get(rowId + "_" + colId);
+                    const code = codeMap.get(rowId + "_" + colId);
+                    if (!val) return;
+                    const recipCode = formatReciprocalCode(code);
+                    matrix[i][j] = val;
+                    matrix[j][i] = 1.0 / val;
                     codeMatrix[i][j] = code;
                     codeMatrix[j][i] = recipCode;
                 }
@@ -502,23 +535,22 @@
             const colName = select.getAttribute("data-col-name") || "Criterion B";
             const selectedCode = select.value.trim();
 
-            // Update contextual explanation
-            const expEl = document.querySelector('[data-explanation-row="' + row + '"][data-explanation-col="' + col + '"]');
+            const expEl = form.querySelector('[data-explanation-row="' + row + '"][data-explanation-col="' + col + '"]');
             if (expEl) {
                 expEl.textContent = getComparisonExplanation(rowName, colName, selectedCode);
             }
 
-            // Update hidden decimal input
-            const hiddenInput = document.querySelector('.ahp-hidden-decimal[data-row-id="' + row + '"][data-col-id="' + col + '"]');
+            const hiddenInput = form.querySelector('.ahp-hidden-decimal[data-row-id="' + row + '"][data-col-id="' + col + '"]');
             if (hiddenInput) {
-                hiddenInput.value = DECIMAL_MAP[selectedCode] ? DECIMAL_MAP[selectedCode].toFixed(4) : "";
+                const numericVal = parseScaleValue(selectedCode);
+                hiddenInput.value = numericVal ? numericVal.toFixed(4) : "";
             }
 
-            // Update lower-triangle symmetric cell
-            const invCell = document.querySelector('[data-source-row="' + row + '"][data-source-col="' + col + '"]');
+            const invCell = form.querySelector('[data-source-row="' + row + '"][data-source-col="' + col + '"]');
             if (invCell) {
-                if (selectedCode && RECIPROCAL_MAP[selectedCode]) {
-                    const reciprocalCode = RECIPROCAL_MAP[selectedCode];
+                const parsed = parseScaleValue(selectedCode);
+                if (parsed) {
+                    const reciprocalCode = formatReciprocalCode(selectedCode);
                     invCell.textContent = reciprocalCode;
                     invCell.className = "ahp-inverse-value";
                     invCell.setAttribute("aria-label", "Reciprocal value: " + reciprocalCode);
@@ -547,8 +579,7 @@
             });
         });
 
-        // One-click apply suggestion delegation
-        document.addEventListener("click", function (event) {
+        form.addEventListener("click", function (event) {
             const btn = event.target.closest(".ahp-apply-suggestion-btn");
             if (!btn) return;
 
@@ -557,7 +588,7 @@
             const targetCode = btn.getAttribute("data-apply-code");
             if (!rowId || !colId || !targetCode) return;
 
-            const select = document.querySelector(
+            const select = form.querySelector(
                 '.ahp-select[data-row-id="' + rowId + '"][data-col-id="' + colId + '"]'
             );
             if (!select) return;
@@ -567,72 +598,183 @@
             select.focus();
         });
 
-        // Template loader
-        const templateSelect = document.getElementById("ahpTemplateSelect");
-        const loadTemplateBtn = document.getElementById("ahpLoadTemplateBtn");
-        const templateStatusEl = document.getElementById("ahpTemplateStatus");
+        if (bindTemplateLoader) {
+            const templateSelect = document.getElementById("ahpTemplateSelect");
+            const loadTemplateBtn = document.getElementById("ahpLoadTemplateBtn");
+            const templateStatusEl = document.getElementById("ahpTemplateStatus");
 
-        if (loadTemplateBtn && templateSelect) {
-            loadTemplateBtn.addEventListener("click", async function () {
-                const sourceId = templateSelect.value;
-                if (!sourceId) {
-                    if (templateStatusEl) {
-                        templateStatusEl.textContent = "Please choose a template batch first.";
-                    }
-                    return;
-                }
-
-                const baseUrl = loadTemplateBtn.getAttribute("data-template-base-url") || "";
-                loadTemplateBtn.disabled = true;
-                if (templateStatusEl) {
-                    templateStatusEl.textContent = "Loading template pairwise values...";
-                }
-
-                try {
-                    const response = await fetch(baseUrl + encodeURIComponent(sourceId), {
-                        headers: { "Accept": "application/json" }
-                    });
-                    const payload = await response.json();
-
-                    if (!response.ok) {
+            if (loadTemplateBtn && templateSelect) {
+                loadTemplateBtn.addEventListener("click", async function () {
+                    const sourceId = templateSelect.value;
+                    if (!sourceId) {
                         if (templateStatusEl) {
-                            templateStatusEl.textContent = payload.message || "Unable to load template.";
+                            templateStatusEl.textContent = "Please choose a template batch first.";
                         }
                         return;
                     }
 
-                    const pairs = payload.pairs || {};
-                    let applied = 0;
+                    const baseUrl = loadTemplateBtn.getAttribute("data-template-base-url") || "";
+                    loadTemplateBtn.disabled = true;
+                    if (templateStatusEl) {
+                        templateStatusEl.textContent = "Loading template pairwise values...";
+                    }
 
-                    selects.forEach(function (sel) {
-                        const key = sel.getAttribute("data-row-id") + "_" + sel.getAttribute("data-col-id");
-                        if (Object.prototype.hasOwnProperty.call(pairs, key) && RECIPROCAL_MAP[pairs[key]]) {
-                            sel.value = pairs[key];
-                            handleSelectChange(sel, false);
-                            applied++;
+                    try {
+                        const response = await fetch(baseUrl + encodeURIComponent(sourceId), {
+                            headers: { "Accept": "application/json" }
+                        });
+                        const payload = await response.json();
+
+                        if (!response.ok) {
+                            if (templateStatusEl) {
+                                templateStatusEl.textContent = payload.message || "Unable to load template.";
+                            }
+                            return;
                         }
-                    });
 
-                    checkUnsavedChanges();
-                    updateLiveDiagnostics();
+                        const pairs = payload.pairs || {};
+                        let applied = 0;
 
-                    if (templateStatusEl) {
-                        templateStatusEl.textContent =
-                            "Applied " + applied + " of " + totalPairs + " pairs from " +
-                            (payload.sourceBatchCode || "template") + ". Review and save changes.";
+                        selects.forEach(function (sel) {
+                            const key = sel.getAttribute("data-row-id") + "_" + sel.getAttribute("data-col-id");
+                            if (Object.prototype.hasOwnProperty.call(pairs, key) && RECIPROCAL_MAP[pairs[key]]) {
+                                sel.value = pairs[key];
+                                handleSelectChange(sel, false);
+                                applied++;
+                            }
+                        });
+
+                        checkUnsavedChanges();
+                        updateLiveDiagnostics();
+
+                        if (templateStatusEl) {
+                            templateStatusEl.textContent =
+                                "Applied " + applied + " of " + totalPairs + " pairs from " +
+                                (payload.sourceBatchCode || "template") + ". Review and save changes.";
+                        }
+                    } catch (err) {
+                        if (templateStatusEl) {
+                            templateStatusEl.textContent = "Error loading template matrix. Please try again.";
+                        }
+                    } finally {
+                        loadTemplateBtn.disabled = false;
                     }
-                } catch (err) {
-                    if (templateStatusEl) {
-                        templateStatusEl.textContent = "Error loading template matrix. Please try again.";
+                });
+            }
+        }
+
+        updateLiveDiagnostics();
+        checkUnsavedChanges();
+    }
+
+    function initNativeDialogs() {
+        document.querySelectorAll("dialog.dss-native-dialog").forEach(function (dialog) {
+            dialog.addEventListener("close", function () {
+                dialog.returnValue = "";
+            });
+        });
+
+        const hasInvokerCommands = typeof HTMLButtonElement !== "undefined" &&
+            ("commandForElement" in HTMLButtonElement.prototype);
+
+        if (!hasInvokerCommands) {
+            document.addEventListener("click", function (event) {
+                const openBtn = event.target.closest("[data-open-dialog]");
+                if (openBtn) {
+                    const targetId = openBtn.getAttribute("data-open-dialog");
+                    const dlg = targetId ? document.getElementById(targetId) : null;
+                    if (dlg && typeof dlg.showModal === "function" && !dlg.open) {
+                        dlg.showModal();
                     }
-                } finally {
-                    loadTemplateBtn.disabled = false;
+                    return;
+                }
+
+                const closeBtn = event.target.closest("[data-close-dialog]");
+                if (closeBtn) {
+                    const targetId = closeBtn.getAttribute("data-close-dialog");
+                    const dlg = targetId ? document.getElementById(targetId) : null;
+                    if (dlg && typeof dlg.close === "function" && dlg.open) {
+                        dlg.close("cancel");
+                    }
                 }
             });
         }
+    }
 
-        // Initialize live preview on load
-        updateLiveDiagnostics();
-        checkUnsavedChanges();
+    function initTabs() {
+        document.querySelectorAll('[data-dss-tabs]').forEach(function (container) {
+            const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
+            const panels = Array.from(container.querySelectorAll(':scope > [role="tabpanel"]'));
+            if (!tabs.length || !panels.length) return;
+
+            function activateTab(targetTab, focusTab) {
+                const targetPanelId = targetTab.getAttribute("data-tab-target");
+                tabs.forEach(function (tab) {
+                    const selected = tab === targetTab;
+                    tab.setAttribute("aria-selected", selected ? "true" : "false");
+                    tab.toggleAttribute("focusgroupstart", selected);
+                });
+
+                panels.forEach(function (panel) {
+                    const isTarget = panel.id === targetPanelId;
+                    if (isTarget) {
+                        panel.removeAttribute("hidden");
+                        panel.setAttribute("tabindex", "0");
+                    } else {
+                        panel.setAttribute("hidden", "until-found");
+                        panel.removeAttribute("tabindex");
+                    }
+                });
+
+                if (typeof targetTab.scrollIntoView === "function") {
+                    targetTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+                }
+                if (focusTab) {
+                    targetTab.focus();
+                }
+            }
+
+            tabs.forEach(function (tab, index) {
+                tab.addEventListener("click", function () {
+                    activateTab(tab, false);
+                });
+
+                tab.addEventListener("keydown", function (event) {
+                    let nextIdx = -1;
+                    if (event.key === "ArrowRight") {
+                        nextIdx = (index + 1) % tabs.length;
+                    } else if (event.key === "ArrowLeft") {
+                        nextIdx = (index - 1 + tabs.length) % tabs.length;
+                    } else if (event.key === "Home") {
+                        nextIdx = 0;
+                    } else if (event.key === "End") {
+                        nextIdx = tabs.length - 1;
+                    }
+                    if (nextIdx >= 0) {
+                        event.preventDefault();
+                        activateTab(tabs[nextIdx], true);
+                    }
+                });
+            });
+
+            panels.forEach(function (panel) {
+                panel.addEventListener("beforematch", function () {
+                    const matchingTab = tabs.find(t => t.getAttribute("data-tab-target") === panel.id);
+                    if (matchingTab) {
+                        activateTab(matchingTab, false);
+                    }
+                });
+            });
+        });
+    }
+
+    document.addEventListener("DOMContentLoaded", function () {
+        initNativeDialogs();
+        initTabs();
+
+        document.querySelectorAll('form[data-ahp-matrix-form="true"]').forEach(function (form) {
+            const isMainForm = form.id === "ahpForm";
+            initAhpMatrixForm(form, isMainForm);
+        });
     });
 })();

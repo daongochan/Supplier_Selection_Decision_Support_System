@@ -70,6 +70,8 @@ public class DecisionResultViewModel
 
     public List<DecisionComparableRoundViewModel> ComparableRounds { get; set; }
         = new();
+
+    public McdmCrossValidationResultViewModel? CrossValidation { get; set; }
 }
 
 public class DecisionWhatIfPayloadViewModel

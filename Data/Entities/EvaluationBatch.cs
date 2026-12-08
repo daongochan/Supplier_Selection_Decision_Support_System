@@ -52,6 +52,12 @@ public partial class EvaluationBatch
     public virtual ICollection<AhppairwiseComparison> AhppairwiseComparisons { get; set; } = new List<AhppairwiseComparison>();
 
     [InverseProperty("Batch")]
+    public virtual ICollection<AhpevaluatorAssignment> AhpevaluatorAssignments { get; set; } = new List<AhpevaluatorAssignment>();
+
+    [InverseProperty("Batch")]
+    public virtual ICollection<AhpevaluatorComparison> AhpevaluatorComparisons { get; set; } = new List<AhpevaluatorComparison>();
+
+    [InverseProperty("Batch")]
     public virtual Ahpresult? Ahpresult { get; set; }
 
     [InverseProperty("Batch")]

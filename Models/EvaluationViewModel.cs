@@ -23,4 +23,7 @@ public class EvaluationViewModel
 
     public List<EvaluationSupplierRowViewModel> Suppliers { get; set; }
         = new();
+
+    public List<EvaluationOutlierWarning> OutlierWarnings { get; set; }
+        = new();
 }

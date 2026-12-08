@@ -235,3 +235,40 @@ BEGIN
     END
 END;
 GO
+
+-- 6.8. AHPEvaluatorComparisons: CriteriaRowID & CriteriaColID phải thuộc BatchCriteria và Batch chưa đóng
+CREATE TRIGGER TR_AHPEvaluatorComparisons_ValidateCriteria
+ON AHPEvaluatorComparisons
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi ma trận AHP chuyên gia khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchCriteria bc
+            WHERE bc.BatchID = i.BatchID AND bc.CriteriaID = i.CriteriaRowID
+        )
+        OR NOT EXISTS (
+            SELECT 1 FROM BatchCriteria bc
+            WHERE bc.BatchID = i.BatchID AND bc.CriteriaID = i.CriteriaColID
+        )
+    )
+    BEGIN
+        RAISERROR(N'CriteriaRowID và CriteriaColID phải thuộc danh sách BatchCriteria của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO

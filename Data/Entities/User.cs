@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -43,6 +43,12 @@ public partial class User
 
     [InverseProperty("EvaluatedByNavigation")]
     public virtual ICollection<AhppairwiseComparison> AhppairwiseComparisons { get; set; } = new List<AhppairwiseComparison>();
+
+    [InverseProperty("User")]
+    public virtual ICollection<AhpevaluatorAssignment> AhpevaluatorAssignments { get; set; } = new List<AhpevaluatorAssignment>();
+
+    [InverseProperty("User")]
+    public virtual ICollection<AhpevaluatorComparison> AhpevaluatorComparisons { get; set; } = new List<AhpevaluatorComparison>();
 
     [InverseProperty("ApprovedByNavigation")]
     public virtual ICollection<Approval> Approvals { get; set; } = new List<Approval>();
