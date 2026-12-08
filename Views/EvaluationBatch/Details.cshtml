@@ -108,6 +108,26 @@
             @Model.Status
         </span>
 
+        @if (isAdmin || isPurchasing)
+        {
+            @if (Model.Status == "Draft")
+            {
+                <a asp-action="Edit"
+                   asp-route-id="@Model.BatchId"
+                   class="btn-outline">
+                    <i class="bi bi-pencil-square"></i>
+                    <span>Edit Draft</span>
+                </a>
+            }
+
+            <a asp-action="Clone"
+               asp-route-id="@Model.BatchId"
+               class="btn-outline">
+                <i class="bi bi-copy"></i>
+                <span>Clone Batch</span>
+            </a>
+        }
+
         <a asp-action="Index" class="btn-outline">
             <i class="bi bi-arrow-left"></i>
             <span>Back to Batches</span>
@@ -385,7 +405,7 @@
     <div class="batch-action-buttons">
 
         <!-- 01. DRAFT -> START -->
-        @if (Model.Status == "Draft" && canEvaluate)
+        @if (Model.Status == "Draft" && (isAdmin || isPurchasing))
         {
             <form asp-action="Start" method="post" style="margin:0;">
                 @Html.AntiForgeryToken()
@@ -489,7 +509,7 @@
         }
 
         <!-- 06. CANCEL BATCH -->
-        @if ((Model.Status == "Draft" || Model.Status == "Evaluating") && (isAdmin || isPurchasing))
+        @if ((Model.Status == "Draft" || Model.Status == "Evaluating") && (isAdmin || isManager))
         {
             <form asp-action="Cancel" method="post" style="margin:0;">
                 @Html.AntiForgeryToken()

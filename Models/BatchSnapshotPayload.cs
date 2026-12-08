@@ -2,6 +2,8 @@ namespace SupplierSelectionDSS.Models;
 
 public class BatchSnapshotPayload
 {
+    public const string CurrentMethodVersion = "AHP-RGMM-v1+TOPSIS-EuclideanL2-v1";
+
     public int BatchId { get; set; }
     public string BatchCode { get; set; } = string.Empty;
     public string BatchName { get; set; } = string.Empty;
@@ -9,7 +11,7 @@ public class BatchSnapshotPayload
     public string? GroupName { get; set; }
     public int RoundNumber { get; set; } = 1;
     public string SnapshotType { get; set; } = string.Empty;
-    public string MethodVersion { get; set; } = "AHP-PrincipalEigenvector-v1+TOPSIS-EuclideanL2-v1";
+    public string MethodVersion { get; set; } = CurrentMethodVersion;
 
     public int? SelectedSupplierId { get; set; }
     public string? SelectedSupplierCode { get; set; }

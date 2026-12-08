@@ -1,4 +1,5 @@
 using System;
+using SupplierSelectionDSS.Constants;
 
 namespace SupplierSelectionDSS.Services;
 
@@ -395,5 +396,114 @@ public class AHPCalculationService
             throw new InvalidOperationException(
                 $"AHP matrix chứa giá trị không hữu hạn tại {location}.");
         }
+    }
+
+    // =========================================================
+    // INCONSISTENCY DIAGNOSTICS
+    // =========================================================
+
+    public sealed class AHPInconsistencySuggestion
+    {
+        public int RowIndex { get; init; }
+        public int ColIndex { get; init; }
+        public decimal CurrentValue { get; init; }
+        public string CurrentCode { get; init; } = string.Empty;
+        public double IdealRatio { get; init; }
+        public decimal SuggestedValue { get; init; }
+        public string SuggestedCode { get; init; } = string.Empty;
+        public double DeviationFactor { get; init; }
+        public double ProjectedCR { get; init; }
+        public bool ProjectedIsConsistent { get; init; }
+    }
+
+    /// <summary>
+    /// Phân tích các cặp tiêu chí gây mất nhất quán (CR > 0.10) và đề xuất
+    /// các điều chỉnh trên thang Saaty để kéo CR xuống thấp nhất.
+    /// </summary>
+    public List<AHPInconsistencySuggestion> AnalyzeInconsistencies(
+        double[,] matrix,
+        AHPCalculationResult calculation,
+        int maxSuggestions = 3)
+    {
+        ArgumentNullException.ThrowIfNull(matrix);
+        ArgumentNullException.ThrowIfNull(calculation);
+
+        var n = calculation.N;
+        if (calculation.IsConsistent ||
+            n < 3 ||
+            matrix.GetLength(0) != n ||
+            matrix.GetLength(1) != n ||
+            calculation.Weights.Length != n)
+        {
+            return new List<AHPInconsistencySuggestion>();
+        }
+
+        var suggestions = new List<AHPInconsistencySuggestion>();
+
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = i + 1; j < n; j++)
+            {
+                var currentVal = matrix[i, j];
+                if (currentVal <= NumericalEpsilon ||
+                    calculation.Weights[i] <= NumericalEpsilon ||
+                    calculation.Weights[j] <= NumericalEpsilon)
+                {
+                    continue;
+                }
+
+                var idealRatio = calculation.Weights[i] / calculation.Weights[j];
+                var logError = Math.Abs(Math.Log(currentVal) - Math.Log(idealRatio));
+                var deviationFactor = Math.Exp(logError);
+
+                var bestEntry = SaatyScale.Entries[0];
+                var bestDist = double.MaxValue;
+                foreach (var entry in SaatyScale.Entries)
+                {
+                    var dist = Math.Abs(Math.Log((double)entry.DirectValue) - Math.Log(idealRatio));
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestEntry = entry;
+                    }
+                }
+
+                if (Math.Abs((double)bestEntry.DirectValue - currentVal) <= 0.0002)
+                {
+                    continue;
+                }
+
+                var cloned = (double[,])matrix.Clone();
+                cloned[i, j] = (double)bestEntry.DirectValue;
+                cloned[j, i] = (double)bestEntry.ReciprocalValue;
+
+                var projected = Calculate(cloned);
+                if (projected.CRValue >= calculation.CRValue)
+                {
+                    continue;
+                }
+
+                var currentDec = Math.Round((decimal)currentVal, 4, MidpointRounding.AwayFromZero);
+                suggestions.Add(new AHPInconsistencySuggestion
+                {
+                    RowIndex = i,
+                    ColIndex = j,
+                    CurrentValue = currentDec,
+                    CurrentCode = SaatyScale.FormatCanonicalFraction(currentDec),
+                    IdealRatio = idealRatio,
+                    SuggestedValue = bestEntry.DirectValue,
+                    SuggestedCode = bestEntry.Code,
+                    DeviationFactor = deviationFactor,
+                    ProjectedCR = projected.CRValue,
+                    ProjectedIsConsistent = projected.IsConsistent
+                });
+            }
+        }
+
+        return suggestions
+            .OrderBy(s => s.ProjectedCR)
+            .ThenByDescending(s => s.DeviationFactor)
+            .Take(Math.Max(1, maxSuggestions))
+            .ToList();
     }
 }

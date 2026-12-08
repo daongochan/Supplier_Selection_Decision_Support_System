@@ -32,7 +32,7 @@ graph TD
     end
 
     subgraph Database [Cơ sở Dữ liệu]
-        SQLServer[("SQL Server (17 Tables, 7 Triggers, 2 Views)")]
+        SQLServer[("SQL Server (18 Tables, 7 Triggers, 2 Views, 21 Indexes)")]
     end
 
     Middleware --> Controllers
@@ -115,31 +115,35 @@ Hệ thống quản lý 4 vai trò người dùng chuẩn hóa trong `Constants/
 
 | Chức năng | Administrator | PurchasingStaff | Expert | Manager |
 | :--- | :---: | :---: | :---: | :---: |
-| Quản lý Người dùng & Phân quyền | **Toàn quyền** | Không | Không | Không |
-| Xem Nhật ký Kiểm toán (Audit Log) | **Toàn quyền** | Không | Không | Chỉ xem |
-| Quản lý Danh mục Nhà cung cấp | **Toàn quyền** | Tạo, Sửa | Chỉ xem | Chỉ xem |
-| Quản lý Nhóm hàng & Tiêu chí | **Toàn quyền** | Tạo, Sửa | Chỉ xem | Chỉ xem |
-| Tạo & Quản lý Đợt đánh giá (Batch) | **Toàn quyền** | Tạo, Sửa (Draft) | Chỉ xem | Duyệt chuyển bước |
-| Chấm điểm Đánh giá Nhà cung cấp | Không | Chấm điểm | Chấm điểm | Chỉ xem |
-| Lập Ma trận So sánh Cặp AHP | Không | Lập ma trận | **Chuyên gia chính** | Chỉ xem |
-| Chạy Thuật toán TOPSIS | Cho phép | Cho phép | Cho phép | Cho phép |
-| Phê duyệt / Yêu cầu Đánh giá lại | Không | Không | Không | **Quyết định** |
-| Xuất Báo cáo (PDF / Excel) | Cho phép | Chỉ xem | Chỉ xem | **Toàn quyền** |
+| Quản lý Người dùng (`/User/*`) | **Toàn quyền** | Không | Không | Không |
+| Xem Nhật ký Kiểm toán (`/AuditLog`) | **Toàn quyền** | Không | Không | Không |
+| Quản lý Danh mục Nhà cung cấp (`/Supplier/*`) | **Toàn quyền** | **Toàn quyền** | Không | Không |
+| Quản lý Nhóm hàng & Tiêu chí (`/ProductGroup/*`, `/Criteria/*`) | **Toàn quyền** | **Toàn quyền** | Không | Không |
+| Xem Danh sách & Chi tiết Đợt đánh giá (`/EvaluationBatch`) | Xem | Xem | Xem | Xem |
+| Tạo, Sửa Draft, Nhân bản & Bắt đầu Đợt đánh giá | **Thực hiện** | **Thực hiện** | Không | Không |
+| Hủy Đợt đánh giá (`Draft` / `Evaluating`) | **Thực hiện** | Không | Không | **Thực hiện** |
+| Chấm điểm Đánh giá Nhà cung cấp (`/Evaluation/*`) | Xem & Lưu | Xem & Lưu | Xem & Lưu | Chỉ xem |
+| Lập Ma trận & Tính Trọng số AHP (`/AHP/*`) | **Toàn quyền** | Không | **Toàn quyền** | Không |
+| Chạy & Xem Không gian TOPSIS (`/TOPSIS/*`) | **Toàn quyền** | Không | **Toàn quyền** | Không |
+| Xem Kết quả Quyết định & Phân tích Độ nhạy (`/DecisionResult`) | Xem | Xem | Xem | Xem |
+| Phê duyệt / Từ chối / Yêu cầu Đánh giá lại | **Quyết định** | Không | Không | **Quyết định** |
+| Xuất & Tải Báo cáo (PDF / Excel) (`/Report/*`) | **Toàn quyền** | Không | Không | **Toàn quyền** |
 
 ---
 
 ## 5. Sơ đồ Cơ sở Dữ liệu (Database Schema)
 
-Cơ sở dữ liệu gồm 17 bảng được thiết kế chuẩn hóa, sử dụng collation tiếng Việt `Vietnamese_CI_AS`:
+Cơ sở dữ liệu gồm **18 bảng, 7 triggers, 2 views và 21 chỉ mục** được thiết kế chuẩn hóa, sử dụng collation tiếng Việt `Vietnamese_CI_AS`:
 
 ```mermaid
 erDiagram
     Users ||--o{ AuditLogs : "logs"
     Users ||--o{ EvaluationBatches : "creates"
     Users ||--o{ Approvals : "approves"
+    Users ||--o{ BatchRoundSnapshots : "records"
     
-    ProductGroups ||--o{ Suppliers : "belongs_to"
-    ProductGroups ||--o{ Criteria : "defines"
+    ProductGroups ||--o{ SupplierGroups : "links"
+    Suppliers ||--o{ SupplierGroups : "assigned_to"
     ProductGroups ||--o{ EvaluationBatches : "applies_to"
     
     EvaluationBatches ||--o{ BatchSuppliers : "includes"
@@ -152,21 +156,23 @@ erDiagram
     EvaluationBatches ||--o{ TOPSISIdealSolutions : "determines"
     EvaluationBatches ||--o{ Approvals : "finalizes"
     EvaluationBatches ||--o{ Reports : "exports"
+    EvaluationBatches ||--o{ BatchRoundSnapshots : "snapshots"
     
     Suppliers ||--o{ EvaluationScores : "evaluated"
     Suppliers ||--o{ TOPSISResults : "ranked"
     Suppliers ||--o{ Approvals : "selected"
     
     Criteria ||--o{ EvaluationScores : "scored_on"
+    Criteria ||--o{ AHPPairwiseComparisons : "compared_in"
     Criteria ||--o{ AHPCriteriaWeights : "weighted"
     Criteria ||--o{ TOPSISIdealSolutions : "bounded"
 ```
 
 ### Các Trigger Kiểm soát Toàn vẹn Nghiệp vụ:
-1. `TR_EvaluationScores_ValidateBatch`: Chặn sửa đổi điểm khi đợt đánh giá đã Completed hoặc Cancelled.
-2. `TR_AHPPairwise_ValidateBatch`: Đảm bảo chỉ nhập ma trận AHP khi đợt ở trạng thái Evaluating.
-3. `TR_BatchSuppliers_ValidateBatch`: Ngăn thêm bớt nhà cung cấp sau khi đợt đã bắt đầu đánh giá.
-4. `TR_BatchCriteria_ValidateBatch`: Ngăn thêm bớt tiêu chí sau khi đợt đã bắt đầu đánh giá.
-5. `TR_Approvals_ValidateState`: Đảm bảo chỉ phê duyệt khi TOPSIS đã chạy và đợt ở trạng thái hợp lệ.
-6. `TR_Prevent_Demote_Last_Admin`: Ngăn hạ quyền Administrator cuối cùng của hệ thống.
-7. `TR_Prevent_Deactivate_Last_Admin`: Ngăn vô hiệu hóa Administrator cuối cùng của hệ thống.
+1. `TR_EvaluationScores_ValidateCriteria`: Đảm bảo tiêu chí chấm điểm thuộc `BatchCriteria` và chặn sửa đổi điểm khi đợt đánh giá đã `Completed` hoặc `Cancelled`.
+2. `TR_EvaluationScores_ValidateSupplier`: Đảm bảo nhà cung cấp chấm điểm thuộc `BatchSuppliers` và chặn sửa đổi điểm khi đợt đánh giá đã `Completed` hoặc `Cancelled`.
+3. `TR_AHPPairwiseComparisons_ValidateCriteria`: Đảm bảo hai tiêu chí so sánh cặp thuộc `BatchCriteria` và chặn chỉnh sửa ma trận khi đợt đã `Completed` hoặc `Cancelled`.
+4. `TR_AHPCriteriaWeights_ValidateCriteria`: Đảm bảo trọng số AHP thuộc `BatchCriteria` và chặn thay đổi khi đợt đã `Completed` hoặc `Cancelled`.
+5. `TR_TopsisIdealSolutions_ValidateCriteria`: Đảm bảo giá trị PIS/NIS thuộc `BatchCriteria` và chặn thay đổi khi đợt đã `Completed` hoặc `Cancelled`.
+6. `TR_TopsisResults_ValidateSupplier`: Đảm bảo kết quả TOPSIS thuộc `BatchSuppliers` và chặn thay đổi khi đợt đã `Completed` hoặc `Cancelled`.
+7. `TR_Approvals_ValidateSupplier`: Đảm bảo `SelectedSupplierID` (nếu có) thuộc `BatchSuppliers` và ngăn thêm/sửa quyết định khi đợt đã chốt (`IsFinal = 1`, `Completed`) hoặc `Cancelled`.

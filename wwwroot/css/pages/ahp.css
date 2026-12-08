@@ -909,3 +909,314 @@ strong {
             width: 100%;
         }
 }
+
+
+/* =========================================================
+   PHASE 1: TEMPLATE BAR, LIVE DIAGNOSTICS & REPAIR COACH
+   ========================================================= */
+
+.ahp-template-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+    padding: 18px 22px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+}
+
+.ahp-template-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 240px;
+}
+
+    .ahp-template-copy strong {
+        color: var(--ink);
+        font-family: var(--font-serif);
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    .ahp-template-copy span {
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+.ahp-template-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 360px;
+    justify-content: flex-end;
+}
+
+.ahp-template-select {
+    max-width: 440px;
+    min-width: 220px;
+    height: 40px;
+}
+
+.ahp-template-status {
+    flex-basis: 100%;
+    font-size: 13px;
+    color: var(--lavender-dark);
+    font-weight: 500;
+}
+
+.ahp-template-status:empty {
+    display: none;
+}
+
+.ahp-cell-inconsistent {
+    background: var(--danger-soft) !important;
+    box-shadow: inset 0 0 0 2px var(--terracotta);
+}
+
+.ahp-live-preview {
+    margin: 20px 24px 0;
+    padding: 18px 20px;
+    background: var(--canvas-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+}
+
+.ahp-live-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.ahp-live-title {
+    margin: 0;
+    color: var(--ink);
+    font-family: var(--font-serif);
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.ahp-live-badges {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ahp-unsaved-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.ahp-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.ahp-live-incomplete {
+    background: var(--surface-muted);
+    color: var(--muted);
+}
+
+.ahp-live-consistent {
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+}
+
+.ahp-live-inconsistent {
+    background: var(--danger-soft);
+    color: var(--terracotta);
+}
+
+.ahp-live-metrics {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.ahp-live-metric {
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-sm);
+}
+
+    .ahp-live-metric span {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+    }
+
+    .ahp-live-metric strong {
+        display: block;
+        margin-top: 3px;
+        color: var(--ink);
+        font-family: var(--font-serif);
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+.ahp-live-metric-cr {
+    border-color: var(--lavender);
+}
+
+.ahp-live-weights {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.ahp-live-weights:empty {
+    display: none;
+}
+
+.ahp-live-weight-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+}
+
+    .ahp-live-weight-chip strong {
+        color: var(--ink);
+        font-family: var(--font-mono);
+    }
+
+    .ahp-live-weight-chip span {
+        color: var(--lavender-dark);
+        font-weight: 600;
+    }
+
+.ahp-repair-panel {
+    margin: 16px 24px 0;
+    padding: 18px 20px;
+    background: var(--danger-soft);
+    border: 1px solid rgba(185, 28, 28, 0.25);
+    border-radius: var(--radius-md);
+}
+
+.ahp-repair-header h3 {
+    margin: 2px 0 4px;
+    color: var(--ink);
+    font-family: var(--font-serif);
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.ahp-repair-header p {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.ahp-repair-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ahp-repair-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.ahp-repair-pair {
+    font-size: 14px;
+    color: var(--ink);
+    margin-bottom: 6px;
+}
+
+.ahp-repair-names {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.ahp-repair-shift {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 13px;
+}
+
+.ahp-shift-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--canvas-soft);
+    color: var(--ink);
+}
+
+.ahp-shift-target {
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+}
+
+.ahp-projected-cr {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.ahp-projected-cr.is-consistent {
+    color: var(--sage-dark);
+}
+
+.ahp-repair-explanation {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+@media (max-width: 900px) {
+    .ahp-live-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .ahp-template-controls {
+        justify-content: flex-start;
+    }
+
+    .ahp-repair-card {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
+

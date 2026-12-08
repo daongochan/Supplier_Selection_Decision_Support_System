@@ -43,14 +43,14 @@ stateDiagram-v2
 | **Dashboard (`/Dashboard`)** | Read | Read | Read | Read |
 | **Suppliers (`/Supplier/*`)** | Full CRUD | Full CRUD | — | — |
 | **Product Groups (`/ProductGroup/*`)** | Full CRUD | Full CRUD | — | — |
-| **Evaluation Criteria (`/Criteria/*`)** | Full CRUD | — | Full CRUD | — |
+| **Evaluation Criteria (`/Criteria/*`)** | Full CRUD | Full CRUD | — | — |
 | **Batch List & Details (`/EvaluationBatch`)** | Read | Read | Read | Read |
-| **Create / Start Batch** | Execute | Execute | — | — |
-| **Cancel Batch** | Execute | Execute | — | Execute |
-| **Evaluation Scores (`/Evaluation/*`)** | Read & Write | Read & Write | Read & Write | — |
+| **Create / Edit Draft / Clone / Start Batch** | Execute | Execute | — | — |
+| **Cancel Batch** | Execute | — | — | Execute |
+| **Evaluation Scores (`/Evaluation/*`)** | Read & Write | Read & Write | Read & Write | Read |
 | **AHP Weights (`/AHP/*`)** | Read & Write | — | Read & Write | — |
 | **TOPSIS Calculation (`POST /TOPSIS/Calculate`)** | Execute | — | Execute | — |
-| **TOPSIS Workspace (`GET /TOPSIS`)** | Read | — | Read | Read |
+| **TOPSIS Workspace (`GET /TOPSIS`)** | Read | — | Read | — |
 | **Decision & Approval (`GET /DecisionResult`)** | Read | Read | Read | Read |
 | **Approve / Reject / Re-evaluate (`POST /DecisionResult/*`)** | Execute | — | — | Execute |
 | **Reports (`/Report/*`)** | Generate & Download | — | — | Generate & Download |
@@ -74,7 +74,7 @@ To prevent stale privilege retention after account lock/deactivation, role demot
 Because `EvaluationScores`, `AHPPairwiseComparisons`, `AHPResults`, `AHPCriteriaWeights`, `TOPSISResults`, and `Approvals` are child entities of `EvaluationBatch`, checking `RowVersion` only when `EvaluationBatch` properties change is insufficient.
 
 All mutations to a batch or its child tables follow a unified protocol via `BatchConcurrencyHelper`:
-1. Every form (`Evaluation/Save`, `AHP/Save`, `AHP/Calculate`, `TOPSIS/Calculate`, `DecisionResult/Approve`, `DecisionResult/Reject`, `DecisionResult/Reevaluate`, `EvaluationBatch/Start`, `EvaluationBatch/Cancel`) embeds `<input type="hidden" name="rowVersion" value="..." />`.
+1. Every form (`Evaluation/Save`, `AHP/Save`, `AHP/Calculate`, `TOPSIS/Calculate`, `DecisionResult/Approve`, `DecisionResult/Reject`, `DecisionResult/Reevaluate`, `EvaluationBatch/Edit`, `EvaluationBatch/Start`, `EvaluationBatch/Cancel`) embeds `<input type="hidden" name="rowVersion" value="..." />`.
 2. Inside the database transaction, `BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync` executes an atomic `UPDATE dbo.EvaluationBatches SET Status = @newStatus WHERE BatchID = @batchId AND RowVersion = @expectedRowVersion`.
 3. On SQL Server, this `UPDATE` acquires an exclusive row lock (`X` lock) on the parent `EvaluationBatch` row for the duration of the transaction and increments `RowVersion`, serializing concurrent child writes and immediately failing any stale writer with `DbUpdateConcurrencyException` $\rightarrow$ `BusinessRuleException`.
 

@@ -17,6 +17,8 @@ public class AuditLogService
         public const string CreateUser = AuditActions.CreateUser;
         public const string UpdateUser = AuditActions.UpdateUser;
         public const string CreateBatch = AuditActions.CreateBatch;
+        public const string UpdateBatch = AuditActions.UpdateBatch;
+        public const string CloneBatch = AuditActions.CloneBatch;
         public const string StartBatch = AuditActions.StartBatch;
         public const string CancelBatch = AuditActions.CancelBatch;
         public const string SaveEvaluation = AuditActions.SaveEvaluation;

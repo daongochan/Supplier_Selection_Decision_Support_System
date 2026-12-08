@@ -147,7 +147,7 @@ public class DecisionResultService
                 SelectedSupplierCode = parsed?.SelectedSupplierCode,
                 SelectedSupplierName = parsed?.SelectedSupplierName,
                 AhpCrValue = parsed?.AhpResult?.Crvalue,
-                MethodVersion = parsed?.MethodVersion ?? "AHP-PrincipalEigenvector-v1+TOPSIS-EuclideanL2-v1",
+                MethodVersion = parsed?.MethodVersion ?? BatchSnapshotPayload.CurrentMethodVersion,
                 Ranking = rankingList,
                 Weights = parsed?.AhpWeights ?? new List<BatchSnapshotWeightItem>()
             });
@@ -165,6 +165,8 @@ public class DecisionResultService
         // =====================================================
         // TOPSIS RANKING (USE FROZEN SNAPSHOT IF COMPLETED)
         // =====================================================
+
+        TOPSISViewModel? liveTopsisWs = null;
 
         if (string.Equals(batch.Status, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase)
             && finalSnapshotPayload != null
@@ -191,13 +193,14 @@ public class DecisionResultService
             }
 
             model.SensitivityAnalysis = finalSnapshotPayload.SensitivityAnalysis;
+            model.WhatIfData = BuildWhatIfFromSnapshot(finalSnapshotPayload);
         }
         else
         {
-            var topsisWs = await _topsisService.GetWorkspaceAsync(batchId);
-            if (topsisWs != null && topsisWs.Ranking.Count > 0)
+            liveTopsisWs = await _topsisService.GetWorkspaceAsync(batchId);
+            if (liveTopsisWs != null && liveTopsisWs.Ranking.Count > 0)
             {
-                foreach (var result in topsisWs.Ranking.OrderBy(x => x.RankNo))
+                foreach (var result in liveTopsisWs.Ranking.OrderBy(x => x.RankNo))
                 {
                     model.Ranking.Add(new DecisionRankingViewModel
                     {
@@ -211,7 +214,8 @@ public class DecisionResultService
                     });
                 }
 
-                model.SensitivityAnalysis = topsisWs.SensitivityAnalysis;
+                model.SensitivityAnalysis = liveTopsisWs.SensitivityAnalysis;
+                model.WhatIfData = BuildWhatIfFromWorkspace(liveTopsisWs);
             }
         }
 
@@ -345,7 +349,181 @@ public class DecisionResultService
             model.ApprovedByName = activeDecision.ApprovedByName;
         }
 
+        // =====================================================
+        // COMPARABLE ROUNDS FOR DIFFING
+        // =====================================================
+        foreach (var snap in model.RoundSnapshots
+            .OrderBy(s => s.CreatedAt)
+            .ThenBy(s => s.SnapshotId))
+        {
+            model.ComparableRounds.Add(new DecisionComparableRoundViewModel
+            {
+                RoundKey = $"snap-{snap.SnapshotId}",
+                RoundNumber = snap.RoundNumber,
+                Label = $"Round #{snap.RoundNumber} · {snap.SnapshotType} ({snap.CreatedAt:dd/MM/yyyy HH:mm})",
+                SnapshotType = snap.SnapshotType,
+                Timestamp = snap.CreatedAt,
+                AhpCrValue = snap.AhpCrValue,
+                Ranking = snap.Ranking.ToList(),
+                Weights = snap.Weights.ToList()
+            });
+        }
+
+        if (!model.IsFrozenFromSnapshot && model.Ranking.Any() && liveTopsisWs != null)
+        {
+            var liveTs = latestTopsisCalculatedAt ?? DateTime.UtcNow;
+            model.ComparableRounds.Add(new DecisionComparableRoundViewModel
+            {
+                RoundKey = "live",
+                RoundNumber = model.CurrentRoundNumber,
+                Label = $"Round #{model.CurrentRoundNumber} · Current ({batch.Status})",
+                SnapshotType = $"Current ({batch.Status})",
+                Timestamp = liveTs,
+                AhpCrValue = liveTopsisWs.HasAHPResult
+                    ? Math.Round((decimal)liveTopsisWs.AHPConsistencyRatio, 6)
+                    : null,
+                Ranking = model.Ranking.ToList(),
+                Weights = liveTopsisWs.Criteria
+                    .OrderBy(c => c.CriteriaCode)
+                    .Select(c => new BatchSnapshotWeightItem
+                    {
+                        CriteriaId = c.CriteriaId,
+                        CriteriaCode = c.CriteriaCode,
+                        CriteriaName = c.CriteriaName,
+                        WeightValue = c.Weight
+                    })
+                    .ToList()
+            });
+        }
+
         return model;
+    }
+
+    private static DecisionWhatIfPayloadViewModel? BuildWhatIfFromSnapshot(BatchSnapshotPayload snap)
+    {
+        if (snap.Criteria.Count < 2 || snap.Suppliers.Count < 2 || snap.TopsisResults.Count == 0)
+        {
+            return null;
+        }
+
+        var weightMap = snap.AhpWeights.ToDictionary(w => w.CriteriaId, w => (double)w.WeightValue);
+        var orderedCriteria = snap.Criteria.OrderBy(c => c.CriteriaCode).ToList();
+        var criteriaModels = new List<DecisionWhatIfCriterionViewModel>(orderedCriteria.Count);
+        foreach (var c in orderedCriteria)
+        {
+            if (!weightMap.TryGetValue(c.CriteriaId, out var w) || w <= 0)
+            {
+                return null;
+            }
+
+            criteriaModels.Add(new DecisionWhatIfCriterionViewModel
+            {
+                CriteriaId = c.CriteriaId,
+                CriteriaCode = c.CriteriaCode,
+                CriteriaName = c.CriteriaName,
+                CriteriaType = c.CriteriaType,
+                BaseWeight = w
+            });
+        }
+
+        var scoreMap = snap.EvaluationScores.ToDictionary(
+            s => (s.SupplierId, s.CriteriaId),
+            s => (double)s.ScoreValue);
+        var rankingMap = snap.TopsisResults.ToDictionary(r => r.SupplierId, r => r);
+
+        var supplierModels = new List<DecisionWhatIfSupplierViewModel>(snap.Suppliers.Count);
+        foreach (var sup in snap.Suppliers.OrderBy(s => s.SupplierCode))
+        {
+            if (!rankingMap.TryGetValue(sup.SupplierId, out var rankEntry))
+            {
+                continue;
+            }
+
+            var rowScores = new List<double>(orderedCriteria.Count);
+            foreach (var c in orderedCriteria)
+            {
+                if (!scoreMap.TryGetValue((sup.SupplierId, c.CriteriaId), out var val))
+                {
+                    return null;
+                }
+                rowScores.Add(val);
+            }
+
+            supplierModels.Add(new DecisionWhatIfSupplierViewModel
+            {
+                SupplierId = sup.SupplierId,
+                SupplierCode = sup.SupplierCode,
+                SupplierName = sup.SupplierName,
+                BaselineRank = rankEntry.RankNo,
+                BaselineCloseness = (double)rankEntry.ClosenessCoefficient,
+                Scores = rowScores
+            });
+        }
+
+        return supplierModels.Count >= 2
+            ? new DecisionWhatIfPayloadViewModel { Criteria = criteriaModels, Suppliers = supplierModels }
+            : null;
+    }
+
+    private static DecisionWhatIfPayloadViewModel? BuildWhatIfFromWorkspace(TOPSISViewModel ws)
+    {
+        if (ws.Criteria.Count < 2 || ws.Suppliers.Count < 2 || ws.Ranking.Count == 0)
+        {
+            return null;
+        }
+
+        var orderedCriteria = ws.Criteria.OrderBy(c => c.CriteriaCode).ToList();
+        var criteriaModels = new List<DecisionWhatIfCriterionViewModel>(orderedCriteria.Count);
+        foreach (var c in orderedCriteria)
+        {
+            if (c.Weight <= 0m)
+            {
+                return null;
+            }
+
+            criteriaModels.Add(new DecisionWhatIfCriterionViewModel
+            {
+                CriteriaId = c.CriteriaId,
+                CriteriaCode = c.CriteriaCode,
+                CriteriaName = c.CriteriaName,
+                CriteriaType = c.CriteriaType,
+                BaseWeight = (double)c.Weight
+            });
+        }
+
+        var rankingMap = ws.Ranking.ToDictionary(r => r.SupplierId, r => r);
+        var supplierModels = new List<DecisionWhatIfSupplierViewModel>(ws.Suppliers.Count);
+        foreach (var sup in ws.Suppliers.OrderBy(s => s.SupplierCode))
+        {
+            if (!rankingMap.TryGetValue(sup.SupplierId, out var rankEntry))
+            {
+                continue;
+            }
+
+            var rowScores = new List<double>(orderedCriteria.Count);
+            foreach (var c in orderedCriteria)
+            {
+                if (!sup.Scores.TryGetValue(c.CriteriaId, out var val))
+                {
+                    return null;
+                }
+                rowScores.Add((double)val);
+            }
+
+            supplierModels.Add(new DecisionWhatIfSupplierViewModel
+            {
+                SupplierId = sup.SupplierId,
+                SupplierCode = sup.SupplierCode,
+                SupplierName = sup.SupplierName,
+                BaselineRank = rankEntry.RankNo,
+                BaselineCloseness = (double)rankEntry.ClosenessCoefficient,
+                Scores = rowScores
+            });
+        }
+
+        return supplierModels.Count >= 2
+            ? new DecisionWhatIfPayloadViewModel { Criteria = criteriaModels, Suppliers = supplierModels }
+            : null;
     }
 
 
@@ -865,7 +1043,7 @@ public class DecisionResultService
             GroupName = groupInfo.Item2,
             RoundNumber = existingReevalCount + 1,
             SnapshotType = snapshotType,
-            MethodVersion = "AHP-PrincipalEigenvector-v1+TOPSIS-EuclideanL2-v1",
+            MethodVersion = BatchSnapshotPayload.CurrentMethodVersion,
             SelectedSupplierId = selectedSupplierId,
             SelectedSupplierCode = selectedSupplier?.SupplierCode,
             SelectedSupplierName = selectedSupplier?.SupplierName,

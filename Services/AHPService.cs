@@ -119,7 +119,184 @@ public class AHPService
         model.Result =
             await GetResultAsync(batchId);
 
+        if (model.Result != null &&
+            model.Result.HasResult &&
+            !model.Result.IsConsistent &&
+            criteria.Count >= 3 &&
+            TryBuildMatrixFromValues(criteria, model.Values, out var currentMatrix))
+        {
+            var calc = _calculationService.Calculate(currentMatrix);
+            model.Result.InconsistencySuggestions = BuildSuggestionViewModels(
+                criteria.Select(c => (c.CriteriaId, c.CriteriaCode, c.CriteriaName)).ToList(),
+                currentMatrix,
+                calc);
+        }
+
+        if (criteria.Count >= MinimumCriteriaCount)
+        {
+            model.TemplateBatches = await GetCompatibleTemplateBatchesAsync(
+                batchId,
+                criteria.Select(c => c.CriteriaId).ToHashSet());
+        }
+
         return model;
+    }
+
+    public async Task<List<AHPTemplateBatchOptionViewModel>> GetCompatibleTemplateBatchesAsync(int batchId)
+    {
+        var currentCriteriaIds = (await _context.EvaluationBatches
+                .AsNoTracking()
+                .Where(b => b.BatchId == batchId)
+                .SelectMany(b => b.Criteria.Select(c => c.CriteriaId))
+                .ToListAsync())
+            .ToHashSet();
+
+        return await GetCompatibleTemplateBatchesAsync(batchId, currentCriteriaIds);
+    }
+
+    private async Task<List<AHPTemplateBatchOptionViewModel>> GetCompatibleTemplateBatchesAsync(
+        int batchId,
+        HashSet<int> currentCriteriaIds)
+    {
+        if (currentCriteriaIds.Count < MinimumCriteriaCount)
+        {
+            return new List<AHPTemplateBatchOptionViewModel>();
+        }
+
+        var totalPairs = currentCriteriaIds.Count * (currentCriteriaIds.Count - 1) / 2;
+
+        var candidates = await _context.EvaluationBatches
+            .AsNoTracking()
+            .Where(b => b.BatchId != batchId && b.Ahpresult != null && b.Ahpresult.IsConsistent)
+            .Select(b => new
+            {
+                b.BatchId,
+                b.BatchCode,
+                b.BatchName,
+                GroupName = b.Group != null ? b.Group.GroupName : string.Empty,
+                CRValue = (double)b.Ahpresult!.Crvalue,
+                CalculatedAt = b.Ahpresult.CalculatedAt,
+                CriteriaIds = b.Criteria.Select(c => c.CriteriaId).ToList()
+            })
+            .ToListAsync();
+
+        var results = new List<AHPTemplateBatchOptionViewModel>();
+        foreach (var candidate in candidates)
+        {
+            var overlapCount = candidate.CriteriaIds.Count(id => currentCriteriaIds.Contains(id));
+            if (overlapCount < MinimumCriteriaCount)
+            {
+                continue;
+            }
+
+            results.Add(new AHPTemplateBatchOptionViewModel
+            {
+                BatchId = candidate.BatchId,
+                BatchCode = candidate.BatchCode,
+                BatchName = candidate.BatchName,
+                GroupName = candidate.GroupName,
+                CRValue = candidate.CRValue,
+                MatchingPairCount = overlapCount * (overlapCount - 1) / 2,
+                TotalPairCount = totalPairs
+            });
+        }
+
+        return results
+            .OrderByDescending(x => x.MatchingPairCount)
+            .ThenByDescending(x => x.BatchId)
+            .Take(10)
+            .ToList();
+    }
+
+    public sealed class AHPTemplateComparisonsResult
+    {
+        public string SourceBatchCode { get; init; } = string.Empty;
+        public int AppliedCount { get; init; }
+        public int TotalPairCount { get; init; }
+        public Dictionary<string, string> Pairs { get; init; } = new();
+    }
+
+    public async Task<AHPTemplateComparisonsResult> GetTemplateComparisonsAsync(
+        int batchId,
+        int sourceBatchId)
+    {
+        if (batchId == sourceBatchId)
+        {
+            throw new BusinessRuleException("Cannot load AHP template from the same batch.");
+        }
+
+        var targetBatch = await _context.EvaluationBatches
+            .AsNoTracking()
+            .Include(b => b.Criteria)
+            .FirstOrDefaultAsync(b => b.BatchId == batchId);
+
+        if (targetBatch == null)
+        {
+            throw new BusinessRuleException("Evaluation Batch không tồn tại.");
+        }
+
+        var sourceBatch = await _context.EvaluationBatches
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(b => b.Ahpresult)
+            .Include(b => b.AhppairwiseComparisons)
+            .FirstOrDefaultAsync(b => b.BatchId == sourceBatchId);
+
+        if (sourceBatch == null)
+        {
+            throw new BusinessRuleException("Template batch was not found.");
+        }
+
+        if (sourceBatch.Ahpresult == null || !sourceBatch.Ahpresult.IsConsistent)
+        {
+            throw new BusinessRuleException("Selected template batch does not have a consistent AHP result.");
+        }
+
+        var targetCriteria = targetBatch.Criteria
+            .OrderBy(c => c.CriteriaCode)
+            .ToList();
+
+        ValidateCriteriaCount(targetCriteria.Count);
+
+        var sourceMap = sourceBatch.AhppairwiseComparisons
+            .ToDictionary(
+                c => (c.CriteriaRowId, c.CriteriaColId),
+                c => c.ComparisonValue);
+
+        var pairs = new Dictionary<string, string>();
+        var totalPairs = targetCriteria.Count * (targetCriteria.Count - 1) / 2;
+
+        for (var i = 0; i < targetCriteria.Count; i++)
+        {
+            for (var j = i + 1; j < targetCriteria.Count; j++)
+            {
+                var rowId = targetCriteria[i].CriteriaId;
+                var colId = targetCriteria[j].CriteriaId;
+                string? code = null;
+
+                if (sourceMap.TryGetValue((rowId, colId), out var directVal) && directVal > 0m)
+                {
+                    code = SaatyScale.FormatCanonicalFraction(directVal);
+                }
+                else if (sourceMap.TryGetValue((colId, rowId), out var reverseVal) && reverseVal > 0m)
+                {
+                    code = SaatyScale.FormatCanonicalFraction(SaatyScale.GetReciprocalDecimal(reverseVal));
+                }
+
+                if (!string.IsNullOrWhiteSpace(code) && SaatyScale.TryParse(code, out var item))
+                {
+                    pairs[BuildKey(rowId, colId)] = item.Code;
+                }
+            }
+        }
+
+        return new AHPTemplateComparisonsResult
+        {
+            SourceBatchCode = sourceBatch.BatchCode,
+            AppliedCount = pairs.Count,
+            TotalPairCount = totalPairs,
+            Pairs = pairs
+        };
     }
 
     // =========================================================
@@ -677,6 +854,13 @@ public class AHPService
                 // Return ViewModel
                 // -------------------------------------------------
 
+                var suggestions = !calculation.IsConsistent && n >= 3
+                    ? BuildSuggestionViewModels(
+                        criteria.Select(c => (c.CriteriaId, c.CriteriaCode, c.CriteriaName)).ToList(),
+                        matrix,
+                        calculation)
+                    : new List<AHPInconsistencySuggestionViewModel>();
+
                 return new AHPResultViewModel
                 {
                     HasResult = true,
@@ -723,7 +907,9 @@ public class AHPService
                                         WeightValue =
                                             calculation.Weights[index]
                                     })
-                            .ToList()
+                            .ToList(),
+
+                    InconsistencySuggestions = suggestions
                 };
             }
             catch (DbUpdateConcurrencyException ex)
@@ -1028,6 +1214,80 @@ public class AHPService
             Convert.ToDecimal(value),
             6,
             MidpointRounding.AwayFromZero);
+    }
+
+    private List<AHPInconsistencySuggestionViewModel> BuildSuggestionViewModels(
+        IReadOnlyList<(int CriteriaId, string CriteriaCode, string CriteriaName)> criteria,
+        double[,] matrix,
+        AHPCalculationResult calculation)
+    {
+        var rawSuggestions = _calculationService.AnalyzeInconsistencies(matrix, calculation, maxSuggestions: 3);
+        var list = new List<AHPInconsistencySuggestionViewModel>(rawSuggestions.Count);
+
+        foreach (var s in rawSuggestions)
+        {
+            if (s.RowIndex < 0 || s.RowIndex >= criteria.Count ||
+                s.ColIndex < 0 || s.ColIndex >= criteria.Count)
+            {
+                continue;
+            }
+
+            var rowCrit = criteria[s.RowIndex];
+            var colCrit = criteria[s.ColIndex];
+
+            list.Add(new AHPInconsistencySuggestionViewModel
+            {
+                CriteriaRowId = rowCrit.CriteriaId,
+                CriteriaRowCode = rowCrit.CriteriaCode,
+                CriteriaRowName = rowCrit.CriteriaName,
+                CriteriaColId = colCrit.CriteriaId,
+                CriteriaColCode = colCrit.CriteriaCode,
+                CriteriaColName = colCrit.CriteriaName,
+                CurrentCode = s.CurrentCode,
+                CurrentValue = s.CurrentValue,
+                IdealRatio = s.IdealRatio,
+                SuggestedCode = s.SuggestedCode,
+                SuggestedValue = s.SuggestedValue,
+                DeviationFactor = s.DeviationFactor,
+                ProjectedCR = s.ProjectedCR,
+                ProjectedIsConsistent = s.ProjectedIsConsistent,
+                Explanation =
+                    $"Pair ({rowCrit.CriteriaCode} vs {colCrit.CriteriaCode}) deviates {s.DeviationFactor:0.00}× from implied priority ratio (~{s.IdealRatio:0.00}). Changing {s.CurrentCode} → {s.SuggestedCode} lowers CR from {calculation.CRValue:0.0000} to {s.ProjectedCR:0.0000}."
+            });
+        }
+
+        return list;
+    }
+
+    private static bool TryBuildMatrixFromValues(
+        IReadOnlyList<AHPComparisonCriteriaViewModel> criteria,
+        IReadOnlyDictionary<string, decimal> values,
+        out double[,] matrix)
+    {
+        var n = criteria.Count;
+        matrix = new double[n, n];
+
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = 0; j < n; j++)
+            {
+                if (i == j)
+                {
+                    matrix[i, j] = 1.0;
+                    continue;
+                }
+
+                var key = BuildKey(criteria[i].CriteriaId, criteria[j].CriteriaId);
+                if (!values.TryGetValue(key, out var val) || val <= 0m)
+                {
+                    return false;
+                }
+
+                matrix[i, j] = (double)val;
+            }
+        }
+
+        return true;
     }
 
     // =========================================================

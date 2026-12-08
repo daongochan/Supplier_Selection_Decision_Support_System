@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SupplierSelectionDSS.Constants;
+using SupplierSelectionDSS.Domain.Rules;
 using SupplierSelectionDSS.Exceptions;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Services;
@@ -189,6 +190,10 @@ public class EvaluationBatchController : Controller
 
             try
             {
+                var actionType = model.ClonedFromBatchId.HasValue
+                    ? AuditLogService.Actions.CloneBatch
+                    : AuditLogService.Actions.CreateBatch;
+
                 var newValue =
                     JsonSerializer.Serialize(
                         new
@@ -197,6 +202,8 @@ public class EvaluationBatchController : Controller
                             model.BatchName,
                             model.Description,
                             model.GroupId,
+                            model.ClonedFromBatchId,
+                            model.ClonedFromBatchCode,
                             SupplierCount =
                                 model.SelectedSupplierIds
                                     .Distinct()
@@ -211,18 +218,19 @@ public class EvaluationBatchController : Controller
                                 BatchStatus.Draft
                         });
 
+                var description = model.ClonedFromBatchId.HasValue
+                    ? $"Clone evaluation batch '{model.BatchCode}' - '{model.BatchName}' from '{model.ClonedFromBatchCode ?? "#" + model.ClonedFromBatchId}'."
+                    : $"Create evaluation batch '{model.BatchCode}' - '{model.BatchName}'.";
 
                 await _auditLogService
                     .LogAsync(
                         createdBy,
-                        AuditLogService
-                            .Actions
-                            .CreateBatch,
+                        actionType,
                         "EvaluationBatches",
                         batchId,
                         null,
                         newValue,
-                        $"Create evaluation batch '{model.BatchCode}' - '{model.BatchName}'.");
+                        description);
             }
             catch
             {
@@ -312,6 +320,212 @@ public class EvaluationBatchController : Controller
 
             return View(model);
         }
+    }
+
+
+    // =========================================================
+    // CLONE - GET
+    // =========================================================
+
+    [HttpGet]
+    [Authorize(
+        Roles =
+            UserRole.Administrator + "," + UserRole.PurchasingStaff)]
+    public async Task<IActionResult> Clone(int id)
+    {
+        if (id <= 0)
+        {
+            return NotFound();
+        }
+
+        var model = await _batchService.BuildCloneViewModelAsync(id);
+        if (model == null)
+        {
+            return NotFound();
+        }
+
+        await LoadCreateDataAsync();
+
+        if (model.GroupId.HasValue)
+        {
+            ViewBag.Suppliers =
+                await _batchService.GetSuppliersByGroupAsync(model.GroupId.Value);
+        }
+
+        return View("Create", model);
+    }
+
+
+    // =========================================================
+    // EDIT DRAFT - GET
+    // =========================================================
+
+    [HttpGet]
+    [Authorize(
+        Roles =
+            UserRole.Administrator + "," + UserRole.PurchasingStaff)]
+    public async Task<IActionResult> Edit(int id)
+    {
+        if (id <= 0)
+        {
+            return NotFound();
+        }
+
+        var model = await _batchService.GetForEditAsync(id);
+        if (model == null)
+        {
+            return NotFound();
+        }
+
+        if (!EvaluationBatchStateRules.CanEdit(model.CurrentStatus))
+        {
+            TempData["ErrorMessage"] =
+                $"Only batches in '{BatchStatus.Draft}' status can be edited.";
+            return RedirectToAction(nameof(Details), new { id });
+        }
+
+        await LoadCreateDataAsync();
+
+        if (model.GroupId.HasValue)
+        {
+            ViewBag.Suppliers =
+                await _batchService.GetSuppliersByGroupAsync(model.GroupId.Value);
+        }
+
+        return View(model);
+    }
+
+
+    // =========================================================
+    // EDIT DRAFT - POST
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(
+        Roles =
+            UserRole.Administrator + "," + UserRole.PurchasingStaff)]
+    public async Task<IActionResult> Edit(
+        int id,
+        EvaluationBatchEditViewModel model)
+    {
+        if (id <= 0 || model == null)
+        {
+            return NotFound();
+        }
+
+        model.BatchId = id;
+        model.BatchCode = model.BatchCode?.Trim() ?? string.Empty;
+        model.BatchName = model.BatchName?.Trim() ?? string.Empty;
+        model.Description = model.Description?.Trim();
+
+        if (await _batchService.BatchCodeExistsAsync(model.BatchCode, excludeBatchId: id))
+        {
+            ModelState.AddModelError(nameof(model.BatchCode), "Batch code already exists.");
+        }
+
+        if (!ModelState.IsValid)
+        {
+            await LoadCreateDataAsync();
+            if (model.GroupId.HasValue)
+            {
+                ViewBag.Suppliers =
+                    await _batchService.GetSuppliersByGroupAsync(model.GroupId.Value);
+            }
+
+            return View(model);
+        }
+
+        var userId = User.GetUserId();
+        if (!userId.HasValue)
+        {
+            return Unauthorized();
+        }
+        var updatedBy = userId.Value;
+
+        EvaluationBatchEditViewModel? beforeModel = null;
+        try
+        {
+            beforeModel = await _batchService.GetForEditAsync(id);
+        }
+        catch
+        {
+            // Do not let pre-audit snapshot block edit
+        }
+
+        try
+        {
+            await _batchService.UpdateDraftAsync(model);
+
+            try
+            {
+                var oldValue = beforeModel != null
+                    ? JsonSerializer.Serialize(new
+                    {
+                        beforeModel.BatchCode,
+                        beforeModel.BatchName,
+                        beforeModel.Description,
+                        beforeModel.GroupId,
+                        SupplierCount = beforeModel.SelectedSupplierIds.Distinct().Count(),
+                        CriteriaCount = beforeModel.SelectedCriteriaIds.Distinct().Count(),
+                        beforeModel.StartDate,
+                        beforeModel.EndDate
+                    })
+                    : null;
+
+                var newValue = JsonSerializer.Serialize(new
+                {
+                    model.BatchCode,
+                    model.BatchName,
+                    model.Description,
+                    model.GroupId,
+                    SupplierCount = model.SelectedSupplierIds.Distinct().Count(),
+                    CriteriaCount = model.SelectedCriteriaIds.Distinct().Count(),
+                    model.StartDate,
+                    model.EndDate
+                });
+
+                await _auditLogService.LogAsync(
+                    updatedBy,
+                    AuditLogService.Actions.UpdateBatch,
+                    "EvaluationBatches",
+                    id,
+                    oldValue,
+                    newValue,
+                    $"Update draft evaluation batch '{model.BatchCode}' - '{model.BatchName}'.");
+            }
+            catch
+            {
+                // Audit log failure must not break successful edit
+            }
+
+            TempData["SuccessMessage"] = "Draft evaluation batch updated successfully.";
+            return RedirectToAction(nameof(Details), new { id });
+        }
+        catch (BusinessRuleException ex)
+        {
+            ModelState.AddModelError(string.Empty, ex.Message);
+        }
+        catch (ArgumentException ex)
+        {
+            ModelState.AddModelError(string.Empty, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error updating draft evaluation batch ID {BatchId}.", id);
+            ModelState.AddModelError(
+                string.Empty,
+                "An error occurred while updating the evaluation batch. Please try again later.");
+        }
+
+        await LoadCreateDataAsync();
+        if (model.GroupId.HasValue)
+        {
+            ViewBag.Suppliers =
+                await _batchService.GetSuppliersByGroupAsync(model.GroupId.Value);
+        }
+
+        return View(model);
     }
 
 

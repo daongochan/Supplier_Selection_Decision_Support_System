@@ -23,4 +23,7 @@ public class AHPResultViewModel
 
     public List<AHPWeightViewModel> Weights { get; set; }
         = new();
+
+    public List<AHPInconsistencySuggestionViewModel> InconsistencySuggestions { get; set; }
+        = new();
 }

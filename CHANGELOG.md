@@ -4,6 +4,33 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
+## [1.6.0] - 2026-12-08
+
+### Phase 1 — Workflow Completeness, Decision Transparency & Executive Reporting
+
+- **Technical Hygiene, `MethodVersion`, RBAC UI Fixes & Documentation Sync:**
+  - Chuẩn hóa hằng số `BatchSnapshotPayload.CurrentMethodVersion = "AHP-RGMM-v1+TOPSIS-EuclideanL2-v1"` thay cho chuỗi `"AHP-PrincipalEigenvector-v1+..."` để phản ánh chính xác thuật toán RGMM hiện hành.
+  - Sửa sai lệch hiển thị nút thao tác trên `Views/EvaluationBatch/Details.cshtml`: nút `Start Evaluation` chỉ hiển thị cho `Administrator` / `PurchasingStaff`; nút `Cancel Batch` hiển thị cho `Administrator` / `Manager` khớp tuyệt đối với thuộc tính `[Authorize]` ở Controller.
+  - Đồng bộ `docs/ARCHITECTURE.md` (18 bảng, 7 triggers thực tế từ `database/01_schema.sql`, ER diagram bổ sung `SupplierGroups` & `BatchRoundSnapshots`, ma trận RBAC khớp code), `docs/WORKFLOW-AND-PERMISSIONS.md`, và nâng phiên bản trong `SupplierSelectionDSS.csproj` lên `1.6.0`.
+- **Edit Draft Batch & Clone Evaluation Batch:**
+  - Bổ sung quy tắc trạng thái `EvaluationBatchStateRules.CanEdit` / `EnsureCanEdit`, hằng số kiểm toán `AuditActions.UpdateBatch` & `AuditActions.CloneBatch`.
+  - Hiện thực hóa `EvaluationBatchService.GetForEditAsync`, `UpdateDraftAsync` (kiểm soát `RowVersion` trước khi cập nhật, đối chiếu lại `BatchSuppliers` và `BatchCriteria`), và `BuildCloneViewModelAsync` (lọc giữ nhóm hàng/NCC/tiêu chí còn `Active`, tự sinh mã clone duy nhất tối đa 20 ký tự).
+  - Thêm màn hình `Views/EvaluationBatch/Edit.cshtml`, banner thông tin clone trên `Create.cshtml`, và nút thao tác `Edit Draft` / `Clone Batch` trên `Index.cshtml` và `Details.cshtml`.
+- **AHP Live Consistency Preview, Repair Coach & Consistent Matrix Templates:**
+  - Bổ sung `AHPCalculationService.AnalyzeInconsistencies` phân tích cặp sai lệch lớn nhất khi `CR > 0.10` và tính toán chính xác `ProjectedCR` cho từng đề xuất sửa.
+  - Thêm endpoint JSON `GET /EvaluationBatch/{batchId}/AHP/Template/{sourceBatchId}` cùng `AHPService.GetCompatibleTemplateBatchesAsync` / `GetTemplateComparisonsAsync` tự động đảo nghịch đảo nếu chiều cặp lưu ngược.
+  - Nâng cấp `Views/AHP/Index.cshtml` và `wwwroot/js/pages/ahp.js`: tính thử RGMM & `CR` trực tiếp trên trình duyệt theo thời gian thực, tô sáng các ô gây mâu thuẫn, gợi ý sửa 1-click (`Apply suggestion`), và tải nhanh ma trận mẫu từ các đợt nhất quán trước đó.
+- **Sensitivity Matrix, Interactive What-If Weight Simulator & Round-to-Round Diff:**
+  - Mở rộng `DecisionResultViewModel` và `DecisionResultService` cung cấp dữ liệu `WhatIfData` (hỗ trợ cả trạng thái `Evaluating` và snapshot đóng băng khi `Completed`) và `ComparableRounds`.
+  - Tách logic sang `wwwroot/js/pages/decision-result.js`: bổ sung biểu đồ `Chart.js` độ vững bền độ nhạy + bảng kịch bản chi tiết `±10% / ±20%`, bộ mô phỏng thanh trượt What-If tái cân bằng trọng số tức thời và phát hiện đảo hạng (`Rank Reversal`), cùng công cụ so sánh sai khác giữa 2 vòng đánh giá (`Round A` vs `Round B`).
+- **Executive PDF & Live-Formula Excel Exports:**
+  - Nâng cấp `QuestPdfReportExporter`: thiết kế hồ sơ Navy + Gold chuyên nghiệp, bảng ma trận điểm thích ứng số lượng tiêu chí, thanh tiến trình vector cho trọng số & `CC`, cảnh báo override hạng #1, bảng kịch bản độ nhạy, khung ký duyệt 3 cấp, dấu vân tay `SHA-256` của snapshot và đánh số trang `Page X of Y`.
+  - Nâng cấp `ClosedXmlExcelReportExporter`: bổ sung công thức Excel sống (`SUMSQ`, `SQRT`, `MAX`, `MIN`, `IF`, `SUMPRODUCT`, `SUM`) liên kết xuyên sheet `Evaluation` → `Normalized Matrix` → `Weighted Matrix` → `TOPSIS`, định dạng bảng chuẩn kiểm toán và tô màu trạng thái độ nhạy.
+- **Automated Tests:**
+  - Bổ sung bộ test mới `BatchEditAndCloneTests`, `AHPInconsistencyRepairTests`, `DecisionResultPhase1Tests`, và `ReportExportersPhase1Tests`.
+
+---
+
 ## [1.5.2] - 2026-10-24
 
 ### Production Runner Hardening, Semantic Schema Verifier & Test Hygiene Completion
