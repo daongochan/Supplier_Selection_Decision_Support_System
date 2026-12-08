@@ -597,6 +597,287 @@
         align-items: flex-start;
         flex-direction: column;
     }
+}
+
+/* =========================================================
+   PHASE 2: DATA TOOLS BAR, IMPORT DIALOG & OUTLIER HINTS
+   ========================================================= */
+
+.evaluation-tools-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-bottom: 16px;
+    padding: 14px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+}
+
+.evaluation-tools-copy strong {
+    display: block;
+    color: var(--ink);
+    font-family: var(--font-serif);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.evaluation-tools-copy span {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.evaluation-tools-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.evaluation-outlier-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 12px 18px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(217, 119, 6, 0.35);
+    background: rgba(245, 158, 11, 0.1);
+    color: var(--ink);
+    font-size: 13px;
+}
+
+    .evaluation-outlier-banner i {
+        color: #b45309;
+        font-size: 16px;
+        margin-top: 2px;
+    }
+
+.evaluation-paste-status {
+    margin-bottom: 12px;
+    padding: 10px 16px;
+    border-radius: var(--radius-md);
+    background: rgba(29, 78, 216, 0.08);
+    border: 1px solid rgba(29, 78, 216, 0.25);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+    .evaluation-paste-status:empty {
+        display: none;
+    }
+
+td.score-cell.has-outlier {
+    background: rgba(245, 158, 11, 0.08);
+}
+
+    td.score-cell.has-outlier .score-input {
+        border-color: #d97706;
+    }
+
+.eval-outlier-hint {
+    margin-top: 4px;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    background: rgba(245, 158, 11, 0.14);
+    color: #92400e;
+    font-size: 11px;
+    line-height: 1.3;
+    max-width: 170px;
+}
+
+/* Native Modal Dialog */
+dialog.dss-native-dialog {
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 24px 48px rgba(15, 23, 42, 0.25);
+    max-width: min(680px, calc(100vw - 32px));
+    width: 100%;
+    margin: auto;
+}
+
+    dialog.dss-native-dialog[open] {
+        display: grid;
+    }
+
+    dialog.dss-native-dialog:modal {
+        overscroll-behavior: contain;
+    }
+
+    dialog.dss-native-dialog::backdrop {
+        background: rgba(15, 23, 42, 0.55);
+        overflow: hidden;
+        overscroll-behavior: contain;
+    }
+
+.dss-dialog-card {
+    padding: 24px;
+}
+
+.dss-dialog-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 12px;
+}
+
+.dss-dialog-title {
+    margin: 2px 0 0;
+    font-family: var(--font-serif);
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.dss-dialog-close-btn {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--muted);
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.eval-import-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+}
+
+    .eval-import-field label {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+    }
+
+.eval-import-preview-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.eval-import-preview-output {
+    margin-bottom: 16px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--canvas-soft);
+}
+
+.eval-preview-summary {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 8px;
+}
+
+.eval-preview-errors {
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    color: var(--terracotta);
+    font-size: 12px;
+}
+
+.eval-preview-table-region {
+    overflow: auto;
+    max-inline-size: 100%;
+    max-block-size: 240px;
+    container-type: inline-size;
+}
+
+    .eval-preview-table-region:focus-visible {
+        outline: 2px solid var(--brand-primary, #1d4ed8);
+        outline-offset: -2px;
+    }
+
+.eval-preview-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    --label-1: "Supplier";
+    --label-2: "Criterion";
+    --label-3: "Current";
+    --label-4: "Imported";
+    --label-5: "Status";
+}
+
+    .eval-preview-table thead {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+    }
+
+    .eval-preview-table tbody th {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: var(--surface);
+        text-align: left;
+    }
+
+@container (width < 600px) {
+    .eval-preview-table,
+    .eval-preview-table thead,
+    .eval-preview-table tbody,
+    .eval-preview-table tr,
+    .eval-preview-table th,
+    .eval-preview-table td {
+        display: block;
+    }
+
+    .eval-preview-table thead {
+        display: none;
+    }
+
+    .eval-preview-table tr {
+        margin-block-end: 10px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+    }
+
+    .eval-preview-table td {
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--border-soft);
+        text-align: left !important;
+    }
+
+    .eval-preview-table td:last-child {
+        border-bottom: none;
+    }
+
+    .eval-preview-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; }
+    .eval-preview-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; }
+    .eval-preview-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; }
+    .eval-preview-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; }
+}
+
+.dss-dialog-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 12px;
+}
+
 
 
     .evaluation-next-step-actions {

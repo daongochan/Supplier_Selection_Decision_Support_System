@@ -22,8 +22,13 @@ public class AuditLogService
         public const string StartBatch = AuditActions.StartBatch;
         public const string CancelBatch = AuditActions.CancelBatch;
         public const string SaveEvaluation = AuditActions.SaveEvaluation;
+        public const string ImportEvaluation = AuditActions.ImportEvaluation;
         public const string SaveAHP = AuditActions.SaveAHP;
         public const string CalculateAHP = AuditActions.CalculateAHP;
+        public const string ManageAHPCommittee = AuditActions.ManageAHPCommittee;
+        public const string SaveExpertAHP = AuditActions.SaveExpertAHP;
+        public const string SubmitExpertAHP = AuditActions.SubmitExpertAHP;
+        public const string AggregateGroupAHP = AuditActions.AggregateGroupAHP;
         public const string CalculateTOPSIS = AuditActions.CalculateTOPSIS;
         public const string Approve = AuditActions.Approve;
         public const string Reject = AuditActions.Reject;

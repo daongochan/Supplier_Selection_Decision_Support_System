@@ -136,6 +136,7 @@ builder.Services.AddScoped<DashboardService>();
 // =========================================================
 
 builder.Services.AddScoped<AHPCalculationService>();
+builder.Services.AddScoped<GroupAHPService>();
 builder.Services.AddScoped<AHPService>();
 
 // =========================================================
@@ -143,6 +144,7 @@ builder.Services.AddScoped<AHPService>();
 // =========================================================
 
 builder.Services.AddScoped<TOPSISCalculationService>();
+builder.Services.AddScoped<McdmCrossValidationService>();
 builder.Services.AddScoped<TOPSISService>();
 builder.Services.AddScoped<SensitivityAnalysisService>();
 
@@ -385,4 +387,4 @@ app.MapControllerRoute(
 app.Run();
 
 // Expose Program for WebApplicationFactory integration testing
-public partial class Program { }
+public partial class Program { }

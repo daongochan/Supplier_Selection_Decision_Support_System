@@ -668,10 +668,130 @@
         renderDiff();
     }
 
+    // =========================================================
+    // 5. CROSS-METHOD CHART & ACCESSIBLE TABS
+    // =========================================================
+    function initCrossMethodTabs() {
+        document.querySelectorAll('[data-dss-tabs]').forEach(function (container) {
+            const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
+            const panels = Array.from(container.querySelectorAll(':scope > [role="tabpanel"]'));
+            if (!tabs.length || !panels.length) return;
+
+            function activateTab(targetTab, focusTab) {
+                const targetPanelId = targetTab.getAttribute("data-tab-target");
+                tabs.forEach(function (tab) {
+                    const selected = tab === targetTab;
+                    tab.setAttribute("aria-selected", selected ? "true" : "false");
+                    tab.toggleAttribute("focusgroupstart", selected);
+                });
+
+                panels.forEach(function (panel) {
+                    const isTarget = panel.id === targetPanelId;
+                    if (isTarget) {
+                        panel.removeAttribute("hidden");
+                        panel.setAttribute("tabindex", "0");
+                    } else {
+                        panel.setAttribute("hidden", "until-found");
+                        panel.removeAttribute("tabindex");
+                    }
+                });
+
+                if (typeof targetTab.scrollIntoView === "function") {
+                    targetTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+                }
+                if (focusTab) {
+                    targetTab.focus();
+                }
+            }
+
+            tabs.forEach(function (tab, index) {
+                tab.addEventListener("click", function () {
+                    activateTab(tab, false);
+                });
+                tab.addEventListener("keydown", function (event) {
+                    let nextIdx = -1;
+                    if (event.key === "ArrowRight") nextIdx = (index + 1) % tabs.length;
+                    else if (event.key === "ArrowLeft") nextIdx = (index - 1 + tabs.length) % tabs.length;
+                    else if (event.key === "Home") nextIdx = 0;
+                    else if (event.key === "End") nextIdx = tabs.length - 1;
+                    if (nextIdx >= 0) {
+                        event.preventDefault();
+                        activateTab(tabs[nextIdx], true);
+                    }
+                });
+            });
+
+            panels.forEach(function (panel) {
+                panel.addEventListener("beforematch", function () {
+                    const matching = tabs.find(t => t.getAttribute("data-tab-target") === panel.id);
+                    if (matching) activateTab(matching, false);
+                });
+            });
+        });
+    }
+
+    function initCrossMethodChart() {
+        const canvas = document.getElementById("crossMethodChartCanvas");
+        const data = parseJsonElement("crossMethodChartData");
+        if (!canvas || !data || typeof window.Chart !== "function") return;
+
+        new window.Chart(canvas, {
+            type: "bar",
+            data: {
+                labels: data.labels || [],
+                datasets: [
+                    {
+                        label: "AHP-TOPSIS (CC)",
+                        data: data.ahpTopsisCc || [],
+                        backgroundColor: "rgba(15, 23, 42, 0.85)",
+                        borderRadius: 4
+                    },
+                    {
+                        label: "Hybrid-TOPSIS (CC)",
+                        data: data.hybridTopsisCc || [],
+                        backgroundColor: "rgba(29, 78, 216, 0.80)",
+                        borderRadius: 4
+                    },
+                    {
+                        label: "Entropy-TOPSIS (CC)",
+                        data: data.entropyTopsisCc || [],
+                        backgroundColor: "rgba(14, 165, 233, 0.75)",
+                        borderRadius: 4
+                    },
+                    {
+                        label: "AHP-VIKOR (1 - Q)",
+                        data: data.vikorClosenessEquiv || [],
+                        backgroundColor: "rgba(180, 83, 9, 0.80)",
+                        borderRadius: 4
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { position: "top" }
+                },
+                scales: {
+                    y: {
+                        min: 0,
+                        max: 1,
+                        title: { display: true, text: "Normalized Proximity / Score (Higher = Better)" }
+                    },
+                    x: {
+                        grid: { display: false }
+                    }
+                }
+            }
+        });
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initApprovalForm();
         initSensitivityChart();
         initWhatIfSimulator();
         initRoundDiff();
+        initCrossMethodTabs();
+        initCrossMethodChart();
     });
 })();

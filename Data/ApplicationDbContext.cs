@@ -20,6 +20,10 @@ public partial class ApplicationDbContext : DbContext
 
     public virtual DbSet<AhppairwiseComparison> AhppairwiseComparisons { get; set; }
 
+    public virtual DbSet<AhpevaluatorAssignment> AhpevaluatorAssignments { get; set; }
+
+    public virtual DbSet<AhpevaluatorComparison> AhpevaluatorComparisons { get; set; }
+
     public virtual DbSet<Ahpresult> Ahpresults { get; set; }
 
     public virtual DbSet<Approval> Approvals { get; set; }
@@ -88,6 +92,46 @@ public partial class ApplicationDbContext : DbContext
             entity.HasOne(d => d.EvaluatedByNavigation).WithMany(p => p.AhppairwiseComparisons)
                 .OnDelete(DeleteBehavior.NoAction)
                 .HasConstraintName("FK_AHPComp_User");
+        });
+
+        modelBuilder.Entity<AhpevaluatorAssignment>(entity =>
+        {
+            entity.ToTable("AHPEvaluatorAssignments");
+
+            entity.Property(e => e.ExpertWeight).HasDefaultValue(1.0000m, "DF_AHPEvalAssign_Weight");
+            entity.Property(e => e.Status).HasDefaultValue("Assigned", "DF_AHPEvalAssign_Status");
+            entity.Property(e => e.AssignedAt).HasDefaultValueSql("(sysdatetime())", "DF_AHPEvalAssign_AssignedAt");
+
+            entity.HasOne(d => d.Batch).WithMany(p => p.AhpevaluatorAssignments)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvaluator_Batch");
+
+            entity.HasOne(d => d.User).WithMany(p => p.AhpevaluatorAssignments)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvaluator_User");
+        });
+
+        modelBuilder.Entity<AhpevaluatorComparison>(entity =>
+        {
+            entity.ToTable("AHPEvaluatorComparisons", tb => tb.HasTrigger("TR_AHPEvaluatorComparisons_ValidateCriteria"));
+
+            entity.Property(e => e.EvaluatedAt).HasDefaultValueSql("(sysdatetime())", "DF_AHPEvalComp_EvaluatedAt");
+
+            entity.HasOne(d => d.Batch).WithMany(p => p.AhpevaluatorComparisons)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvalComp_Batch");
+
+            entity.HasOne(d => d.User).WithMany(p => p.AhpevaluatorComparisons)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvalComp_User");
+
+            entity.HasOne(d => d.CriteriaCol).WithMany(p => p.AhpevaluatorComparisonCriteriaCols)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvalComp_CritCol");
+
+            entity.HasOne(d => d.CriteriaRow).WithMany(p => p.AhpevaluatorComparisonCriteriaRows)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_AHPEvalComp_CritRow");
         });
 
         modelBuilder.Entity<Ahpresult>(entity =>

@@ -583,7 +583,12 @@
 
                                 <td>
                                     <strong>
-                                        @supplier.SupplierName
+                                        <a asp-controller="Supplier"
+                                           asp-action="Details"
+                                           asp-route-id="@supplier.SupplierId"
+                                           class="supplier-name-link">
+                                            @supplier.SupplierName
+                                        </a>
                                     </strong>
                                 </td>
 

@@ -1,9 +1,7 @@
 <!-- PROPOSAL_HEADER -->
-> [!IMPORTANT]
-> **STATUS: PROPOSAL / NOT IMPLEMENTED**
-> This document describes a proposed architectural extension for Multi-Expert Group AHP.
-> The current system uses a single shared AHP pairwise matrix per evaluation batch.
-> This feature is NOT currently implemented in the codebase.
+> [!NOTE]
+> **STATUS: IMPLEMENTED (v1.7.0 — Phase 2)**
+> Kiến trúc Multi-Expert Group AHP (AIJ Weighted Geometric Mean & chỉ số phân tán $\sigma_{ij}$) đã được triển khai đầy đủ với bảng `AHPEvaluatorAssignments`, `AHPEvaluatorComparisons`, trigger `TR_AHPEvaluatorComparisons_ValidateCriteria`, patch `database/patches/20261208_phase2_group_ahp.sql`, `GroupAHPService`, và giao diện phân quyền trên `AHP/Index`. Chế độ Single AHP vẫn được giữ làm mặc định khi đợt đánh giá chưa phân công hội đồng.
 
 ---
 

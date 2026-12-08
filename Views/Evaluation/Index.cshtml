@@ -40,6 +40,14 @@
         User.IsInRole("Administrator") ||
         User.IsInRole("PurchasingStaff") ||
         User.IsInRole("Expert");
+
+    var isEditableBatch =
+        canSaveEvaluation &&
+        Model.Status == "Evaluating";
+
+    var outlierLookup = Model.OutlierWarnings
+        .GroupBy(w => (w.SupplierId, w.CriteriaId))
+        .ToDictionary(g => g.Key, g => g.First());
 }
 
 @section Styles {
@@ -214,6 +222,49 @@
 
 
 <!-- =========================================================
+     EVALUATION DATA TOOLS & OUTLIER WARNINGS
+     ========================================================= -->
+
+@if (isEditableBatch)
+{
+    <div class="evaluation-tools-bar">
+        <div class="evaluation-tools-copy">
+            <strong>Fast Matrix Entry</strong>
+            <span>Download the pre-formatted Excel sheet, import <code>.xlsx/.csv</code>, or paste directly from Excel into any cell (Ctrl+V).</span>
+        </div>
+        <div class="evaluation-tools-actions">
+            <a asp-action="DownloadTemplate"
+               asp-route-batchId="@Model.BatchId"
+               class="btn-outline">
+                <i class="bi bi-file-earmark-spreadsheet"></i>
+                <span>Download Excel Template</span>
+            </a>
+            <button type="button"
+                    class="btn-outline"
+                    command="show-modal"
+                    commandfor="evalImportDialog"
+                    data-open-dialog="evalImportDialog">
+                <i class="bi bi-upload"></i>
+                <span>Import Excel / CSV</span>
+            </button>
+        </div>
+    </div>
+}
+
+@if (Model.OutlierWarnings.Any())
+{
+    <div class="evaluation-outlier-banner" id="savedOutlierBanner" role="status" aria-live="polite">
+        <i class="bi bi-exclamation-diamond-fill"></i>
+        <div>
+            <strong>@Model.OutlierWarnings.Count Statistical Outlier Reminder(s) Detected:</strong>
+            <span>Review highlighted cells below to verify unit scales or decimal zeros (outliers are allowed if accurate).</span>
+        </div>
+    </div>
+}
+
+<div id="evalPasteStatus" class="evaluation-paste-status" role="status" aria-live="polite"></div>
+
+<!-- =========================================================
      EVALUATION MATRIX
      ========================================================= -->
 
@@ -348,10 +399,9 @@
                             <!-- =========================
                                  CRITERIA
                                  ========================= -->
-                            @foreach (
-                                                            var criterion
-                                                            in Model.Criteria)
+                            @for (var colIdx = 0; colIdx < Model.Criteria.Count; colIdx++)
                             {
+                                var criterion = Model.Criteria[colIdx];
                                 var cell =
                                     supplier.Scores[
                                         criterion.CriteriaId];
@@ -362,9 +412,13 @@
                                         : string.Empty);
                                 var hasCellError =
                                     !string.IsNullOrWhiteSpace(cell.ErrorMessage);
+                                outlierLookup.TryGetValue((supplier.SupplierId, criterion.CriteriaId), out var outlierWarn);
+                                var hasOutlier = outlierWarn != null;
 
 
-                                <td class="score-cell @(hasCellError ? "has-error" : "")">
+                                <td class="score-cell @(hasCellError ? "has-error" : "") @(hasOutlier ? "has-outlier" : "")"
+                                    data-cell-supplier-id="@supplier.SupplierId"
+                                    data-cell-criteria-id="@criterion.CriteriaId">
 
                                     @if (criterion.IsRating)
                                     {
@@ -372,6 +426,13 @@
                                                name="Rows[@rowIndex].Scores[@criterion.CriteriaId]"
                                                value="@displayValue"
                                                class="score-input score-input-rating @(hasCellError ? "is-invalid" : "")"
+                                               data-row-idx="@rowIndex"
+                                               data-col-idx="@colIdx"
+                                               data-supplier-id="@supplier.SupplierId"
+                                               data-supplier-code="@supplier.SupplierCode"
+                                               data-criteria-id="@criterion.CriteriaId"
+                                               data-criteria-code="@criterion.CriteriaCode"
+                                               data-is-rating="true"
                                                min="0"
                                                max="10"
                                                step="0.1"
@@ -384,6 +445,13 @@
                                                name="Rows[@rowIndex].Scores[@criterion.CriteriaId]"
                                                value="@displayValue"
                                                class="score-input score-input-numeric @(hasCellError ? "is-invalid" : "")"
+                                               data-row-idx="@rowIndex"
+                                               data-col-idx="@colIdx"
+                                               data-supplier-id="@supplier.SupplierId"
+                                               data-supplier-code="@supplier.SupplierCode"
+                                               data-criteria-id="@criterion.CriteriaId"
+                                               data-criteria-code="@criterion.CriteriaCode"
+                                               data-is-rating="false"
                                                min="0"
                                                step="0.0001"
                                                placeholder="—"
@@ -406,6 +474,10 @@
                                             @cell.ErrorMessage
                                         </div>
                                     }
+
+                                    <div class="eval-outlier-hint js-cell-outlier-hint" @(hasOutlier ? null : "hidden")>
+                                        @(outlierWarn?.Message ?? "")
+                                    </div>
 
                                 </td>
                             }
@@ -541,59 +613,106 @@
     </div>
 }
 
+@if (isEditableBatch)
+{
+    <dialog id="evalImportDialog"
+            class="dss-native-dialog"
+            aria-labelledby="evalImportDialogTitle">
+        <div class="dss-dialog-card">
+            <div class="dss-dialog-header">
+                <div>
+                    <div class="page-eyebrow">EXCEL / CSV MATRIX IMPORT</div>
+                    <h1 id="evalImportDialogTitle" class="dss-dialog-title">
+                        Import Evaluation Scores (@Model.BatchCode)
+                    </h1>
+                </div>
+                <button type="button"
+                        class="dss-dialog-close-btn"
+                        aria-label="Close import dialog"
+                        command="close"
+                        commandfor="evalImportDialog"
+                        data-close-dialog="evalImportDialog">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <form method="post"
+                  asp-action="ImportFile"
+                  enctype="multipart/form-data"
+                  id="evalImportForm">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="batchId" value="@Model.BatchId" />
+                <input type="hidden" name="rowVersion" value="@Model.RowVersion" />
+
+                <div class="eval-import-field">
+                    <label for="evalImportFileInput">Select Excel (.xlsx) or CSV/TSV file (max 5 MB):</label>
+                    <input type="file"
+                           id="evalImportFileInput"
+                           name="file"
+                           accept=".xlsx,.csv,.tsv"
+                           class="form-control"
+                           required
+                           autofocus />
+                </div>
+
+                <div class="eval-import-preview-bar">
+                    <button type="button"
+                            id="evalPreviewBtn"
+                            class="btn-outline"
+                            data-preview-url="@Url.Action("PreviewImport", "Evaluation")">
+                        <i class="bi bi-eye"></i>
+                        <span>Preview &amp; Validate</span>
+                    </button>
+                    <button type="button"
+                            id="evalApplyGridBtn"
+                            class="btn-outline"
+                            disabled>
+                        <i class="bi bi-grid-3x3-gap"></i>
+                        <span>Apply to Grid (Review First)</span>
+                    </button>
+                </div>
+
+                <div id="evalPreviewOutput" class="eval-import-preview-output" role="status" aria-live="polite" hidden>
+                    <div id="evalPreviewSummary" class="eval-preview-summary"></div>
+                    <div id="evalPreviewErrors" class="eval-preview-errors" hidden></div>
+                    <div tabindex="0"
+                         role="region"
+                         aria-labelledby="eval-preview-caption"
+                         class="eval-preview-table-region">
+                        <table class="data-table eval-preview-table">
+                            <caption id="eval-preview-caption" class="sr-only">Preview of imported evaluation cells</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Supplier</th>
+                                    <th scope="col">Criterion</th>
+                                    <th scope="col">Current</th>
+                                    <th scope="col">Imported</th>
+                                    <th scope="col">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="evalPreviewBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="dss-dialog-actions">
+                    <button type="button"
+                            class="btn-outline"
+                            command="close"
+                            commandfor="evalImportDialog"
+                            data-close-dialog="evalImportDialog">
+                        Cancel
+                    </button>
+                    <button type="submit" id="evalDirectImportSubmitBtn" class="btn-primary">
+                        <i class="bi bi-cloud-upload"></i>
+                        <span>Import &amp; Save Directly</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+}
+
 @section Scripts {
-    <script>
-        document.addEventListener("DOMContentLoaded", function () {
-            const inputs = document.querySelectorAll(".score-input");
-            const totalInputs = inputs.length;
-            const progressText = document.getElementById("progressText");
-            const progressBar = document.getElementById("progressBar");
-            const progressStatus = document.getElementById("progressStatus");
-            const summaryCompletion = document.getElementById("summaryCompletion");
-
-            function updateProgress() {
-                let filled = 0;
-                inputs.forEach(function (inp) {
-                    if (inp.value && inp.value.trim() !== "") {
-                        filled++;
-                    }
-                });
-
-                if (progressText) {
-                    progressText.textContent = filled + " / " + totalInputs + " values entered";
-                }
-                if (summaryCompletion) {
-                    summaryCompletion.textContent = filled + " / " + totalInputs;
-                }
-                if (progressBar && totalInputs > 0) {
-                    const pct = Math.min(100, (filled * 100 / totalInputs));
-                    progressBar.style.width = pct + "%";
-                }
-                if (progressStatus) {
-                    if (filled >= totalInputs && totalInputs > 0) {
-                        progressStatus.textContent = "Complete";
-                        progressStatus.className = "evaluation-progress-complete";
-                    } else {
-                        progressStatus.textContent = "In progress";
-                        progressStatus.className = "evaluation-progress-pending";
-                    }
-                }
-            }
-
-            inputs.forEach(function (inp) {
-                inp.addEventListener("input", function () {
-                    // Quick validation hint for rating 0-10
-                    if (inp.classList.contains("score-input-rating")) {
-                        const val = parseFloat(inp.value);
-                        if (!isNaN(val) && (val < 0 || val > 10)) {
-                            inp.style.borderColor = "var(--danger)";
-                        } else {
-                            inp.style.borderColor = "";
-                        }
-                    }
-                    updateProgress();
-                });
-            });
-        });
-    </script>
+    <script src="~/js/pages/evaluation.js" asp-append-version="true"></script>
 }

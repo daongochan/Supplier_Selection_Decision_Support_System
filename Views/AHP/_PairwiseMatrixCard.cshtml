@@ -1,0 +1,359 @@
+@model SupplierSelectionDSS.Models.AHPComparisonViewModel
+@using SupplierSelectionDSS.Constants
+
+@{
+    var criteriaCount = Model.Criteria.Count;
+    var canCalculate = Model.Status != "Completed" && Model.Status != "Cancelled";
+    var hasResult = Model.Result?.HasResult == true;
+    var isConsistent = hasResult && Model.Result!.IsConsistent;
+    var isCommitteeMode = Model.GroupWorkspace?.IsCommitteeMode == true;
+    var totalPairCount = criteriaCount * (criteriaCount - 1) / 2;
+
+    var criteriaJson = System.Text.Json.JsonSerializer.Serialize(
+        Model.Criteria.Select(c => new
+        {
+            id = c.CriteriaId,
+            code = c.CriteriaCode,
+            name = c.CriteriaName
+        }));
+
+    var suggestionsJson = hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any()
+        ? System.Text.Json.JsonSerializer.Serialize(
+            Model.Result.InconsistencySuggestions.Select(s => new
+            {
+                rowId = s.CriteriaRowId,
+                colId = s.CriteriaColId
+            }))
+        : "[]";
+}
+
+<div class="table-card ahp-matrix-card">
+
+    <form method="post"
+          action="@Url.Action(
+                              "Save",
+                              "AHP",
+                              new
+                              {
+                                  batchId = Model.BatchId
+                              })"
+          id="ahpForm"
+          class="js-ahp-matrix-form"
+          data-ahp-matrix-form="true"
+          data-can-edit="@(canCalculate && !isCommitteeMode ? "true" : "false")"
+          data-criteria='@Html.Raw(criteriaJson)'
+          data-total-pairs="@totalPairCount"
+          data-initial-inconsistent='@Html.Raw(suggestionsJson)'>
+
+        @Html.AntiForgeryToken()
+
+        <input type="hidden"
+               name="BatchId"
+               value="@Model.BatchId" />
+        <input type="hidden"
+               name="RowVersion"
+               value="@Model.RowVersion" />
+
+        <div class="ahp-table-wrapper">
+
+            <table class="ahp-table">
+
+                <thead>
+
+                    <tr>
+
+                        <th scope="col" class="ahp-corner">
+                            Criteria
+                        </th>
+
+                        @foreach (var criterion in Model.Criteria)
+                        {
+                            <th scope="col">
+                                <span>
+                                    @criterion.CriteriaCode
+                                </span>
+                                <small>
+                                    @criterion.CriteriaName
+                                </small>
+                            </th>
+                        }
+
+                    </tr>
+
+                </thead>
+
+                <tbody>
+
+                    @{
+                        var comparisonIndex = 0;
+                    }
+
+                    @for (var rowIndex = 0; rowIndex < Model.Criteria.Count; rowIndex++)
+                    {
+                        var rowCriterion = Model.Criteria[rowIndex];
+
+                        <tr>
+
+                            <th scope="row" class="ahp-row-header">
+                                <strong>
+                                    @rowCriterion.CriteriaCode
+                                </strong>
+                                <span>
+                                    @rowCriterion.CriteriaName
+                                </span>
+                            </th>
+
+                            @for (var colIndex = 0; colIndex < Model.Criteria.Count; colIndex++)
+                            {
+                                var colCriterion = Model.Criteria[colIndex];
+                                var key = $"{rowCriterion.CriteriaId}_{colCriterion.CriteriaId}";
+                                var isDiagonal = rowIndex == colIndex;
+                                var isUpperTriangle = rowIndex < colIndex;
+
+                                var isFlaggedInconsistent =
+                                    isUpperTriangle &&
+                                    hasResult &&
+                                    !isConsistent &&
+                                    Model.Result!.InconsistencySuggestions.Any(s =>
+                                        s.CriteriaRowId == rowCriterion.CriteriaId &&
+                                        s.CriteriaColId == colCriterion.CriteriaId);
+
+                                <td class="@(isFlaggedInconsistent ? "ahp-cell-inconsistent" : "")"
+                                    data-cell-row="@rowCriterion.CriteriaId"
+                                    data-cell-col="@colCriterion.CriteriaId">
+
+                                    @if (isDiagonal)
+                                    {
+                                        <span class="ahp-diagonal" aria-label="Main diagonal equals 1">
+                                            1
+                                        </span>
+                                    }
+                                    else if (isUpperTriangle)
+                                    {
+                                        var existingValue =
+                                            Model.Values.TryGetValue(
+                                                key,
+                                                out var storedValue)
+                                                ? storedValue
+                                                : 0m;
+
+                                        var currentCode = existingValue > 0m
+                                            ? SaatyScale.FormatCanonicalFraction(existingValue)
+                                            : "";
+                                        var isDiscreteSaaty = string.IsNullOrEmpty(currentCode) || SaatyScale.TryParse(currentCode, out _);
+                                        var exactDecimalStr = existingValue.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+
+                                        <input type="hidden"
+                                               name="Comparisons[@comparisonIndex].CriteriaRowId"
+                                               value="@rowCriterion.CriteriaId" />
+
+                                        <input type="hidden"
+                                               name="Comparisons[@comparisonIndex].CriteriaColId"
+                                               value="@colCriterion.CriteriaId" />
+
+                                        <input type="hidden"
+                                               name="Comparisons[@comparisonIndex].Value"
+                                               value="@(existingValue == 0m ? "" : existingValue.ToString("0.####"))"
+                                               class="ahp-hidden-decimal"
+                                               data-row-id="@rowCriterion.CriteriaId"
+                                               data-col-id="@colCriterion.CriteriaId" />
+
+                                        <div class="ahp-select-wrap">
+                                            <select name="Comparisons[@comparisonIndex].ScaleCode"
+                                                    class="ahp-select form-control"
+                                                    disabled="@(isCommitteeMode ? "disabled" : null)"
+                                                    aria-label="Compare @rowCriterion.CriteriaName (@rowCriterion.CriteriaCode) with @colCriterion.CriteriaName (@colCriterion.CriteriaCode)"
+                                                    data-row-id="@rowCriterion.CriteriaId"
+                                                    data-col-id="@colCriterion.CriteriaId"
+                                                    data-row-name="@rowCriterion.CriteriaName"
+                                                    data-col-name="@colCriterion.CriteriaName">
+                                                <option value="" selected="@(string.IsNullOrEmpty(currentCode))">Select...</option>
+                                                @if (!isDiscreteSaaty && existingValue > 0m)
+                                                {
+                                                    <option value="@exactDecimalStr" selected="selected">@exactDecimalStr (AIJ)</option>
+                                                }
+                                                @foreach (var entry in SaatyScale.Entries)
+                                                {
+                                                    <option value="@entry.Code" selected="@(isDiscreteSaaty && currentCode == entry.Code)">@entry.Code</option>
+                                                }
+                                            </select>
+
+                                            <div class="ahp-pair-explanation"
+                                                 data-explanation-row="@rowCriterion.CriteriaId"
+                                                 data-explanation-col="@colCriterion.CriteriaId">
+                                                @(!string.IsNullOrEmpty(currentCode) ? SaatyScale.GetComparisonExplanation(rowCriterion.CriteriaName, colCriterion.CriteriaName, currentCode) : "")
+                                            </div>
+                                        </div>
+
+                                        comparisonIndex++;
+                                    }
+                                    else
+                                    {
+                                        var inverseKey =
+                                            $"{colCriterion.CriteriaId}_{rowCriterion.CriteriaId}";
+
+                                        if (Model.Values.TryGetValue(inverseKey, out var upperValue) && upperValue > 0)
+                                        {
+                                            var reciprocalDecimal = SaatyScale.TryFromDecimal(upperValue, out var matchedEntry)
+                                                ? matchedEntry.ReciprocalValue
+                                                : Math.Clamp(Math.Round(1m / upperValue, 4), 0.1111m, 9.0000m);
+                                            var reciprocalCode = SaatyScale.FormatCanonicalFraction(reciprocalDecimal);
+                                            <span class="ahp-inverse-value"
+                                                  aria-label="Reciprocal value of @colCriterion.CriteriaCode relative to @rowCriterion.CriteriaCode: @reciprocalCode"
+                                                  data-source-row="@colCriterion.CriteriaId"
+                                                  data-source-col="@rowCriterion.CriteriaId">
+                                                @reciprocalCode
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="ahp-empty"
+                                                  aria-label="No reciprocal value yet"
+                                                  data-source-row="@colCriterion.CriteriaId"
+                                                  data-source-col="@rowCriterion.CriteriaId">
+                                                —
+                                            </span>
+                                        }
+                                    }
+                                </td>
+                            }
+
+                        </tr>
+                    }
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+        <!-- =================================================
+             LIVE CONSISTENCY PREVIEW & REPAIR SUGGESTIONS
+             ================================================= -->
+
+        @if (criteriaCount >= 2)
+        {
+            <div class="ahp-live-preview js-ahp-live-preview" id="ahpLivePreview" role="status" aria-live="polite">
+                <div class="ahp-live-header">
+                    <div>
+                        <div class="page-eyebrow">LIVE DIAGNOSTICS · RGMM</div>
+                        <h3 class="ahp-live-title">Real-time consistency preview</h3>
+                    </div>
+
+                    <div class="ahp-live-badges">
+                        <span class="ahp-unsaved-pill js-ahp-unsaved" id="ahpUnsavedBadge" hidden>
+                            <i class="bi bi-dot"></i> Unsaved edits
+                        </span>
+                        <span class="ahp-live-badge ahp-live-incomplete js-ahp-live-status" id="ahpLiveStatusBadge">
+                            Checking matrix...
+                        </span>
+                    </div>
+                </div>
+
+                <div class="ahp-live-metrics">
+                    <div class="ahp-live-metric">
+                        <span>Pairs Completed</span>
+                        <strong class="js-ahp-pairs" id="ahpLivePairs">0 / @totalPairCount</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>λmax</span>
+                        <strong class="js-ahp-lambda" id="ahpLiveLambda">—</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>CI</span>
+                        <strong class="js-ahp-ci" id="ahpLiveCi">—</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>RI</span>
+                        <strong class="js-ahp-ri" id="ahpLiveRi">—</strong>
+                    </div>
+                    <div class="ahp-live-metric ahp-live-metric-cr">
+                        <span>CR (≤ 0.10)</span>
+                        <strong class="js-ahp-cr" id="ahpLiveCr">—</strong>
+                    </div>
+                </div>
+
+                <div class="ahp-live-weights js-ahp-weights" id="ahpLiveWeights"></div>
+            </div>
+
+            <div class="ahp-repair-panel js-ahp-repair-panel"
+                 id="ahpRepairPanel"
+                 @(hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any() ? null : "hidden")>
+                <div class="ahp-repair-header">
+                    <div class="page-eyebrow">CONSISTENCY COACH</div>
+                    <h3>Suggested adjustments to reduce CR</h3>
+                    <p>Top pairwise judgments diverging from the implied RGMM priority ratios. Apply a suggestion to preview its impact before saving.</p>
+                </div>
+
+                <div class="ahp-repair-list js-ahp-repair-list" id="ahpRepairList">
+                    @if (hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any())
+                    {
+                        foreach (var sug in Model.Result.InconsistencySuggestions)
+                        {
+                            <div class="ahp-repair-card">
+                                <div class="ahp-repair-card-info">
+                                    <div class="ahp-repair-pair">
+                                        <strong>@sug.CriteriaRowCode</strong> vs <strong>@sug.CriteriaColCode</strong>
+                                        <span class="ahp-repair-names">(@sug.CriteriaRowName vs @sug.CriteriaColName)</span>
+                                    </div>
+                                    <div class="ahp-repair-shift">
+                                        <span class="ahp-shift-chip">Current: <strong>@sug.CurrentCode</strong></span>
+                                        <i class="bi bi-arrow-right"></i>
+                                        <span class="ahp-shift-chip ahp-shift-target">Suggested: <strong>@sug.SuggestedCode</strong></span>
+                                        <span class="ahp-projected-cr @(sug.ProjectedIsConsistent ? "is-consistent" : "")">
+                                            Projected CR: @sug.ProjectedCR.ToString("0.0000")
+                                            @(sug.ProjectedIsConsistent ? " (Consistent ✓)" : "")
+                                        </span>
+                                    </div>
+                                    <p class="ahp-repair-explanation">@sug.Explanation</p>
+                                </div>
+
+                                @if (canCalculate)
+                                {
+                                    <button type="button"
+                                            class="btn-outline ahp-apply-suggestion-btn"
+                                            data-apply-row="@sug.CriteriaRowId"
+                                            data-apply-col="@sug.CriteriaColId"
+                                            data-apply-code="@sug.SuggestedCode">
+                                        <i class="bi bi-magic"></i>
+                                        <span>Apply suggestion</span>
+                                    </button>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
+
+        <!-- =================================================
+             SAVE FOOTER
+             ================================================= -->
+
+        <div class="ahp-footer">
+
+            <div class="ahp-note">
+
+                <span class="ahp-note-dot"></span>
+
+                <span>
+                    Save the pairwise comparison matrix before running AHP calculation.
+                </span>
+
+            </div>
+
+            @if (canCalculate && !isCommitteeMode)
+            {
+                <button type="submit"
+                        class="btn-outline">
+
+                    Save comparisons
+
+                </button>
+            }
+
+        </div>
+
+    </form>
+
+</div>

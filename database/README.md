@@ -7,7 +7,7 @@ Tài liệu này hướng dẫn quản lý, khởi tạo mới và nâng cấp c
 ## 1. Nguồn Chuẩn (Single Source of Truth)
 
 Theo quy ước tại [AGENTS.md](../AGENTS.md):
-- **Cấu trúc CSDL (Schema):** `database/01_schema.sql` là nguồn sự thật duy nhất cho định nghĩa schema (18 bảng, 7 triggers, 2 views, 21 indexes).
+- **Cấu trúc CSDL (Schema):** `database/01_schema.sql` là nguồn sự thật duy nhất cho định nghĩa schema (20 bảng, 8 triggers, 2 views, 23 indexes).
 - **Dữ liệu khởi tạo phát triển (Development Seed):** `database/02_seed.sql` là nguồn sự thật duy nhất cho dữ liệu mẫu dev/demo (băm BCrypt cost 11).
 - **Vá cấu trúc tăng dần (Incremental Patches):** Thư mục `database/patches/` chứa các bản vá idempotent để nâng cấp database đang vận hành mà không làm mất dữ liệu.
 
@@ -53,7 +53,7 @@ sqlcmd -S . -E -C -b -i database/02_seed.sql
 Runner `database/scripts/Run_Production.sql` thực hiện quy trình provisioning tự động gồm 10 bước có kiểm soát ngữ cảnh nghiêm ngặt:
 - Chuyển rõ ràng sang database đích `USE [$(DatabaseName)]` và xác thực `DB_NAME()` trước mọi câu lệnh DDL.
 - Dừng ngay lập tức nếu database đã tồn tại (từ chối fresh provisioning trên database hiện hữu để bảo vệ dữ liệu).
-- Tự động kiểm tra tính toàn vẹn ở bước cuối (`10_Verify_Database.sql`): xác minh 18 bảng, 7 triggers, 2 views, 21 user indexes (`is_ms_shipped = 0`), và 0 tài khoản demo.
+- Tự động kiểm tra tính toàn vẹn ở bước cuối (`10_Verify_Database.sql`): xác minh 20 bảng, 8 triggers, 2 views, 23 user indexes (`is_ms_shipped = 0`), và 0 tài khoản demo.
 
 **Yêu cầu thực thi:**
 1. Chuyển thư mục làm việc vào `database/scripts` (bắt buộc vì SQLCMD `:r` sử dụng đường dẫn tương đối):
@@ -74,7 +74,7 @@ Runner `database/scripts/Run_Production.sql` thực hiện quy trình provisioni
 
 3. **Kiểm thử tự động cho Production Runner:**
    Script `tools/verify/test_production_runner.py` kiểm chứng toàn diện 6 kịch bản bắt buộc trên SQL Server tạm:
-   - **Kịch bản a:** Khởi tạo sạch tạo đúng 18 bảng, 7 triggers, 2 views, 21 indexes, recovery model `FULL`.
+   - **Kịch bản a:** Khởi tạo sạch tạo đúng 20 bảng, 8 triggers, 2 views, 23 indexes, recovery model `FULL`.
    - **Kịch bản b:** Không có bất kỳ đối tượng nghiệp vụ nào bị tạo nhầm trong `master`, `model`, hoặc `msdb`.
    - **Kịch bản c:** Chạy lại trên database đã tồn tại bị từ chối với exit code khác 0; cấu hình và dữ liệu DB không đổi.
    - **Kịch bản d:** Lỗi tại một module dừng ngay lập tức, không bao giờ in thông báo thành công.
@@ -98,11 +98,13 @@ Khi nâng cấp ứng dụng trên database đã chứa dữ liệu nghiệp v�
 |---|---|---|---|
 | 1 | [20261022_add_rowversion.sql](patches/20261022_add_rowversion.sql) | Bổ sung cột `RowVersion` (`rowversion`/`timestamp`) vào `EvaluationBatches` phục vụ Optimistic Concurrency Control. | Bảng `EvaluationBatches` đã tồn tại. Tự kiểm tra qua `sys.columns`. |
 | 2 | [20261022_round3_indexes_and_snapshots.sql](patches/20261022_round3_indexes_and_snapshots.sql) | Tạo bảng `BatchRoundSnapshots` và 4 chỉ mục tối ưu (`IX_EvaluationBatches_CreatedAt`, `IX_Reports_BatchID_GeneratedAt`, `IX_Approvals_BatchID_ApprovalDate`, `IX_AuditLogs_ActionTime`). | Đã áp dụng bản vá 1. Tự kiểm tra qua `sys.tables` và `sys.indexes`. |
+| 3 | [20261208_phase2_group_ahp.sql](patches/20261208_phase2_group_ahp.sql) | Tạo bảng `AHPEvaluatorAssignments`, `AHPEvaluatorComparisons`, trigger `TR_AHPEvaluatorComparisons_ValidateCriteria`, và 2 chỉ mục (`IX_AHPEvaluator_Batch`, `IX_AHPEvalComp_Batch_User`) cho Multi-Expert Group AHP (AIJ). | Đã áp dụng bản vá 1–2. Tự kiểm tra qua `sys.tables`, `sys.triggers`, `sys.indexes`. |
 
 **Lệnh áp dụng bản vá:**
 ```powershell
 sqlcmd -S . -E -C -b -i database/patches/20261022_add_rowversion.sql
 sqlcmd -S . -E -C -b -i database/patches/20261022_round3_indexes_and_snapshots.sql
+sqlcmd -S . -E -C -b -i database/patches/20261208_phase2_group_ahp.sql
 ```
 
 Các bản vá đều có tính chất **idempotent** (an toàn khi chạy lại nhiều lần, không làm mất bản ghi hiện có).

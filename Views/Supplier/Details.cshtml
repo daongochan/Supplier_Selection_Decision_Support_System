@@ -1,0 +1,435 @@
+@using SupplierSelectionDSS.Constants
+@model SupplierSelectionDSS.Models.SupplierScorecardViewModel
+
+@{
+    ViewData["Title"] = $"Supplier Scorecard — {Model.SupplierName}";
+    var canManageSuppliers = User.IsInRole(UserRole.Administrator) || User.IsInRole(UserRole.PurchasingStaff);
+    var trendJson = System.Text.Json.JsonSerializer.Serialize(Model.TrendPoints);
+    var trendPillClass = Model.TrendDirection switch
+    {
+        "Up" => "pill-green",
+        "Down" => "pill-danger",
+        "Stable" => "pill-blue",
+        _ => "pill-muted"
+    };
+    var trendIcon = Model.TrendDirection switch
+    {
+        "Up" => "bi-graph-up-arrow",
+        "Down" => "bi-graph-down-arrow",
+        "Stable" => "bi-dash-lg",
+        _ => "bi-hourglass-split"
+    };
+    var trendLabel = Model.TrendDirection switch
+    {
+        "Up" when Model.ClosenessDelta.HasValue => $"Improving (+{Model.ClosenessDelta.Value:0.0000})",
+        "Down" when Model.ClosenessDelta.HasValue => $"Declining ({Model.ClosenessDelta.Value:0.0000})",
+        "Stable" when Model.ClosenessDelta.HasValue => $"Stable ({(Model.ClosenessDelta.Value >= 0 ? "+" : "")}{Model.ClosenessDelta.Value:0.0000})",
+        _ => "Needs 2+ ranked batches"
+    };
+}
+
+@section Styles {
+    <link rel="stylesheet" href="~/css/pages/supplier.css" asp-append-version="true" />
+}
+
+<!-- =========================================================
+     PAGE HEADER
+     ========================================================= -->
+<div class="page-header">
+    <div>
+        <div class="page-eyebrow">SUPPLIER SCORECARD</div>
+        <div class="scorecard-title-row">
+            <h1 class="page-title">@Model.SupplierName</h1>
+            <span class="supplier-code-badge">@Model.SupplierCode</span>
+            <span class="status-pill status-@Model.Status.ToLowerInvariant()">@Model.Status</span>
+        </div>
+        <p class="page-description">
+            Cross-batch MCDM performance trajectory, criterion-level peer benchmarks, and participation history.
+        </p>
+    </div>
+
+    <div class="scorecard-header-actions">
+        @if (canManageSuppliers)
+        {
+            <a asp-action="Index" class="btn-outline">
+                <i class="bi bi-arrow-left"></i>
+                <span>All Suppliers</span>
+            </a>
+            <a asp-action="Edit" asp-route-id="@Model.SupplierId" class="btn-primary">
+                <i class="bi bi-pencil"></i>
+                <span>Edit Profile</span>
+            </a>
+        }
+        else
+        {
+            <a asp-controller="EvaluationBatch" asp-action="Index" class="btn-outline">
+                <i class="bi bi-arrow-left"></i>
+                <span>Evaluation Batches</span>
+            </a>
+        }
+    </div>
+</div>
+
+<!-- =========================================================
+     4 KPI SUMMARY CARDS
+     ========================================================= -->
+<div class="supplier-kpi-grid">
+    <div class="supplier-kpi-card">
+        <div class="supplier-kpi-content">
+            <span class="supplier-kpi-label">Batches Participated</span>
+            <span class="supplier-kpi-value">@Model.TotalBatchesParticipated</span>
+            <div class="supplier-kpi-meta">
+                <span class="kpi-meta-pill pill-blue">
+                    <i class="bi bi-layers"></i> @Model.RankedBatchCount ranked
+                </span>
+            </div>
+        </div>
+        <div class="supplier-kpi-icon icon-blue" aria-hidden="true">
+            <i class="bi bi-collection"></i>
+        </div>
+    </div>
+
+    <div class="supplier-kpi-card">
+        <div class="supplier-kpi-content">
+            <span class="supplier-kpi-label">Approved Wins</span>
+            <span class="supplier-kpi-value">@Model.ApprovedWinsCount</span>
+            <div class="supplier-kpi-meta">
+                <span class="kpi-meta-pill pill-green">
+                    <i class="bi bi-trophy"></i> @Model.WinRatePercent.ToString("0.0")% win rate
+                </span>
+            </div>
+        </div>
+        <div class="supplier-kpi-icon icon-green" aria-hidden="true">
+            <i class="bi bi-award"></i>
+        </div>
+    </div>
+
+    <div class="supplier-kpi-card">
+        <div class="supplier-kpi-content">
+            <span class="supplier-kpi-label">Average TOPSIS Rank</span>
+            <span class="supplier-kpi-value">@(Model.AverageRank.HasValue ? $"#{Model.AverageRank.Value:0.00}" : "—")</span>
+            <div class="supplier-kpi-meta">
+                <span class="kpi-meta-pill pill-indigo">
+                    <i class="bi bi-bar-chart"></i> @(Model.RankedBatchCount > 0 ? $"Across {Model.RankedBatchCount} batches" : "No ranked batches")
+                </span>
+            </div>
+        </div>
+        <div class="supplier-kpi-icon icon-indigo" aria-hidden="true">
+            <i class="bi bi-hash"></i>
+        </div>
+    </div>
+
+    <div class="supplier-kpi-card">
+        <div class="supplier-kpi-content">
+            <span class="supplier-kpi-label">Mean Closeness (CC)</span>
+            <span class="supplier-kpi-value">@(Model.AverageCloseness.HasValue ? Model.AverageCloseness.Value.ToString("0.0000") : "—")</span>
+            <div class="supplier-kpi-meta">
+                <span class="kpi-meta-pill @trendPillClass">
+                    <i class="bi @trendIcon"></i> @trendLabel
+                </span>
+            </div>
+        </div>
+        <div class="supplier-kpi-icon icon-slate" aria-hidden="true">
+            <i class="bi bi-activity"></i>
+        </div>
+    </div>
+</div>
+
+<!-- =========================================================
+     COMMERCIAL PROFILE & CLOSENESS TREND
+     ========================================================= -->
+<div class="scorecard-grid">
+    <section class="scorecard-panel" aria-labelledby="profile-panel-title">
+        <div class="scorecard-panel-header">
+            <div>
+                <h2 id="profile-panel-title" class="scorecard-panel-title">Commercial &amp; Contact Profile</h2>
+                <p class="scorecard-panel-subtitle">Registered vendor metadata and product group scopes</p>
+            </div>
+        </div>
+
+        <dl class="scorecard-profile-list">
+            <div>
+                <dt>Business Field</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.BusinessField) ? "—" : Model.BusinessField)</dd>
+            </div>
+            <div>
+                <dt>Contact Person</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.ContactPerson) ? "—" : Model.ContactPerson)</dd>
+            </div>
+            <div>
+                <dt>Email</dt>
+                <dd>
+                    @if (!string.IsNullOrWhiteSpace(Model.Email))
+                    {
+                        <a href="mailto:@Model.Email" class="scorecard-link">@Model.Email</a>
+                    }
+                    else
+                    {
+                        @:—
+                    }
+                </dd>
+            </div>
+            <div>
+                <dt>Phone</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.Phone) ? "—" : Model.Phone)</dd>
+            </div>
+            <div>
+                <dt>Tax Code</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.TaxCode) ? "—" : Model.TaxCode)</dd>
+            </div>
+            <div>
+                <dt>Payment Terms</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.PaymentTerms) ? "—" : Model.PaymentTerms)</dd>
+            </div>
+            <div>
+                <dt>Website</dt>
+                <dd>
+                    @if (!string.IsNullOrWhiteSpace(Model.Website) &&
+                         Uri.TryCreate(Model.Website, UriKind.Absolute, out var webUri) &&
+                         (webUri.Scheme == Uri.UriSchemeHttp || webUri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        <a href="@webUri.AbsoluteUri" target="_blank" rel="noopener noreferrer" class="scorecard-link">@Model.Website</a>
+                    }
+                    else
+                    {
+                        @(string.IsNullOrWhiteSpace(Model.Website) ? "—" : Model.Website)
+                    }
+                </dd>
+            </div>
+            <div>
+                <dt>Address</dt>
+                <dd>@(string.IsNullOrWhiteSpace(Model.Address) ? "—" : Model.Address)</dd>
+            </div>
+        </dl>
+
+        <div class="scorecard-groups-block">
+            <span class="scorecard-groups-label">Product Groups</span>
+            @if (Model.ProductGroups.Any())
+            {
+                <div class="scorecard-groups-list">
+                    @foreach (var grp in Model.ProductGroups)
+                    {
+                        <span class="supplier-group-pill">@grp</span>
+                    }
+                </div>
+            }
+            else
+            {
+                <p class="scorecard-muted-note">No product groups assigned yet.</p>
+            }
+        </div>
+    </section>
+
+    <section class="scorecard-panel" aria-labelledby="trend-panel-title">
+        <div class="scorecard-panel-header">
+            <div>
+                <h2 id="trend-panel-title" class="scorecard-panel-title">Historical TOPSIS Closeness Trajectory</h2>
+                <p class="scorecard-panel-subtitle">Chronological CC progression (green nodes mark final approved wins)</p>
+            </div>
+            @if (Model.LatestCloseness.HasValue)
+            {
+                <span class="kpi-meta-pill pill-blue">Latest CC: @Model.LatestCloseness.Value.ToString("0.0000")</span>
+            }
+        </div>
+
+        @if (Model.TrendPoints.Any())
+        {
+            <div class="scorecard-chart-wrap">
+                <canvas id="supplierTrendChart" aria-label="Historical TOPSIS closeness trend"></canvas>
+            </div>
+            <script type="application/json" id="supplierTrendPayload">@Html.Raw(trendJson)</script>
+        }
+        else
+        {
+            <div class="scorecard-empty-box">
+                <i class="bi bi-graph-up"></i>
+                <p>No TOPSIS ranking calculations recorded for this supplier yet.</p>
+            </div>
+        }
+    </section>
+</div>
+
+<!-- =========================================================
+     CRITERION PERFORMANCE BENCHMARKS VS PEERS
+     ========================================================= -->
+<section class="scorecard-panel scorecard-section-gap" aria-labelledby="benchmarks-panel-title">
+    <div class="scorecard-panel-header">
+        <div>
+            <h2 id="benchmarks-panel-title" class="scorecard-panel-title">Criterion Performance vs. Batch Peers</h2>
+            <p class="scorecard-panel-subtitle">
+                Direction-aware score comparison across evaluated batches (higher normalized % means stronger performance, including lower values on Cost criteria)
+            </p>
+        </div>
+    </div>
+
+    @if (Model.CriterionBenchmarks.Any())
+    {
+        <div class="scorecard-benchmarks-list">
+            @foreach (var item in Model.CriterionBenchmarks)
+            {
+                var standingClass = item.Standing switch
+                {
+                    "Outperforming" => "standing-outperforming",
+                    "Needs Attention" => "standing-attention",
+                    _ => "standing-par"
+                };
+                var deltaSign = item.DeltaVsPeerPercent >= 0 ? "+" : "";
+                var widthStyle = item.NormalizedPerformancePercent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+                <div class="scorecard-benchmark-row">
+                    <div class="scorecard-benchmark-meta">
+                        <div class="scorecard-benchmark-title">
+                            <span class="supplier-code-badge">@item.CriteriaCode</span>
+                            <strong>@item.CriteriaName</strong>
+                            <span class="scorecard-type-pill">@item.CriteriaType</span>
+                        </div>
+                        <div class="scorecard-benchmark-stats">
+                            <span>
+                                Supplier Avg:
+                                <strong>@item.SupplierAverageScore.ToString("0.####")</strong>@(string.IsNullOrWhiteSpace(item.Unit) ? "" : $" {item.Unit}")
+                            </span>
+                            <span>
+                                Peer Avg:
+                                <strong>@item.PeerAverageScore.ToString("0.####")</strong>@(string.IsNullOrWhiteSpace(item.Unit) ? "" : $" {item.Unit}")
+                            </span>
+                            <span class="scorecard-obs-count">(@item.BatchObservations @(item.BatchObservations == 1 ? "batch" : "batches"))</span>
+                        </div>
+                    </div>
+
+                    <div class="scorecard-benchmark-bar-area">
+                        <div class="scorecard-bar-track" role="img" aria-label="@item.CriteriaName normalized performance @item.NormalizedPerformancePercent.ToString("0.0")%">
+                            <div class="scorecard-bar-fill @standingClass" style="width: @widthStyle%"></div>
+                        </div>
+                        <div class="scorecard-benchmark-badges">
+                            <span class="scorecard-norm-pct">@item.NormalizedPerformancePercent.ToString("0.0")%</span>
+                            <span class="scorecard-standing-pill @standingClass">
+                                @item.Standing (@deltaSign@item.DeltaVsPeerPercent.ToString("0.1")% vs peer)
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="scorecard-empty-box">
+            <i class="bi bi-sliders"></i>
+            <p>No criterion evaluation scores have been entered for this supplier yet.</p>
+        </div>
+    }
+</section>
+
+<!-- =========================================================
+     BATCH PARTICIPATION HISTORY TABLE
+     ========================================================= -->
+<section class="scorecard-panel scorecard-section-gap" aria-labelledby="history-panel-title">
+    <div class="scorecard-panel-header">
+        <div>
+            <h2 id="history-panel-title" class="scorecard-panel-title">Batch Participation History</h2>
+            <p class="scorecard-panel-subtitle">Complete procurement evaluation record ordered from most recent batch</p>
+        </div>
+    </div>
+
+    @if (Model.BatchHistory.Any())
+    {
+        <div class="scorecard-table-container">
+            <div tabindex="0"
+                 role="region"
+                 aria-labelledby="supplier-history-caption"
+                 class="scorecard-table-region">
+                <table class="data-table scorecard-responsive-table">
+                    <caption id="supplier-history-caption" class="sr-only">
+                        Evaluation batches where @Model.SupplierName participated
+                    </caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Batch</th>
+                            <th scope="col">Product Group</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Competitors</th>
+                            <th scope="col">TOPSIS Rank</th>
+                            <th scope="col">Closeness (CC)</th>
+                            <th scope="col">Outcome</th>
+                            <th scope="col" class="text-right">Navigate</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Model.BatchHistory)
+                        {
+                            var outcomeClass = item.IsFinalWinner
+                                ? "outcome-winner"
+                                : item.RankNo.HasValue
+                                    ? "outcome-ranked"
+                                    : item.BatchStatus == BatchStatus.Cancelled
+                                        ? "outcome-cancelled"
+                                        : "outcome-progress";
+
+                            <tr>
+                                <th scope="row" data-label="Batch">
+                                    <div class="scorecard-batch-cell">
+                                        <span class="supplier-code-badge">@item.BatchCode</span>
+                                        <a asp-controller="EvaluationBatch"
+                                           asp-action="Details"
+                                           asp-route-id="@item.BatchId"
+                                           class="scorecard-link">
+                                            @item.BatchName
+                                        </a>
+                                    </div>
+                                </th>
+                                <td data-label="Product Group">@item.ProductGroupName</td>
+                                <td data-label="Status">
+                                    <span class="status-pill status-@item.BatchStatus.ToLowerInvariant()">@item.BatchStatus</span>
+                                </td>
+                                <td data-label="Competitors">@item.TotalSuppliersInBatch</td>
+                                <td data-label="TOPSIS Rank">
+                                    @(item.RankNo.HasValue ? $"#{item.RankNo.Value}" : "—")
+                                </td>
+                                <td data-label="Closeness (CC)">
+                                    @(item.ClosenessCoefficient.HasValue ? item.ClosenessCoefficient.Value.ToString("0.000000") : "—")
+                                </td>
+                                <td data-label="Outcome">
+                                    <span class="scorecard-outcome-pill @outcomeClass">@item.OutcomeLabel</span>
+                                </td>
+                                <td data-label="Navigate" class="text-right">
+                                    <div class="scorecard-row-actions">
+                                        <a asp-controller="EvaluationBatch"
+                                           asp-action="Details"
+                                           asp-route-id="@item.BatchId"
+                                           class="btn-outline btn-sm">
+                                            Batch
+                                        </a>
+                                        @if (item.RankNo.HasValue)
+                                        {
+                                            <a asp-controller="DecisionResult"
+                                               asp-action="Index"
+                                               asp-route-batchId="@item.BatchId"
+                                               class="btn-outline btn-sm">
+                                                Result
+                                            </a>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="scorecard-empty-box">
+            <i class="bi bi-folder2-open"></i>
+            <p>This supplier has not been assigned to any evaluation batch yet.</p>
+        </div>
+    }
+</section>
+
+@section Scripts {
+    @if (Model.TrendPoints.Any())
+    {
+        <script src="~/lib/chartjs/chart.umd.min.js" asp-append-version="true"></script>
+        <script src="~/js/pages/supplier-scorecard.js" asp-append-version="true"></script>
+    }
+}

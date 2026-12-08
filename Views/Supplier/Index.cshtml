@@ -192,7 +192,10 @@
                         <tr>
                             <!-- Supplier Code -->
                             <td>
-                                <span class="supplier-code-badge">@supplier.SupplierCode</span>
+                                <a asp-action="Details"
+                                   asp-route-id="@supplier.SupplierId"
+                                   class="supplier-code-badge supplier-code-link"
+                                   title="View Supplier Scorecard">@supplier.SupplierCode</a>
                             </td>
 
                             <!-- Supplier Name + Business Field -->
@@ -304,6 +307,13 @@
                                     </button>
 
                                     <div class="supplier-actions-menu">
+                                        <a asp-action="Details"
+                                           asp-route-id="@supplier.SupplierId"
+                                           class="supplier-action-item">
+                                            <i class="bi bi-graph-up-arrow"></i>
+                                            <span>Scorecard</span>
+                                        </a>
+
                                         <a asp-action="Edit"
                                            asp-route-id="@supplier.SupplierId"
                                            class="supplier-action-item">

@@ -506,4 +506,151 @@ public class AHPCalculationService
             .Take(Math.Max(1, maxSuggestions))
             .ToList();
     }
+
+    // =========================================================
+    // MULTI-EXPERT GROUP AHP (AIJ + GEOMETRIC CONSENSUS INDEX)
+    // =========================================================
+
+    public sealed class GroupAHPPairConsensusItem
+    {
+        public int RowIndex { get; init; }
+        public int ColIndex { get; init; }
+        public double AggregatedValue { get; init; }
+        public double GeometricStdDev { get; init; }
+        public bool IsHighDisagreement { get; init; }
+        public double[] ExpertValues { get; init; } = Array.Empty<double>();
+    }
+
+    public sealed class GroupAHPCalculationResult
+    {
+        public double[,] ConsensusMatrix { get; init; } = new double[0, 0];
+        public double[] NormalizedExpertWeights { get; init; } = Array.Empty<double>();
+        public AHPCalculationResult AhpResult { get; init; } = new();
+        public List<GroupAHPPairConsensusItem> PairConsensus { get; init; } = new();
+        public double MeanGeometricStdDev { get; init; }
+        public double MaxGeometricStdDev { get; init; }
+        public int HighDisagreementCount { get; init; }
+        public double ConsensusScorePercent { get; init; }
+    }
+
+    /// <summary>
+    /// Tổng hợp ma trận so sánh cặp của hội đồng đa chuyên gia bằng phương pháp
+    /// Aggregation of Individual Judgments (AIJ - trung bình nhân có trọng số chuyên gia)
+    /// và tính chỉ số phân tán hình học σ_ij (Compatibility / Consensus Index).
+    /// </summary>
+    public GroupAHPCalculationResult CalculateGroupAIJ(
+        IReadOnlyList<(double[,] Matrix, double ExpertWeight)> submissions)
+    {
+        ArgumentNullException.ThrowIfNull(submissions);
+
+        if (submissions.Count < 2)
+        {
+            throw new InvalidOperationException("Group AHP (AIJ) requires at least 2 evaluator submissions.");
+        }
+
+        var first = submissions[0].Matrix ?? throw new InvalidOperationException("Submitted AHP matrix cannot be null.");
+        var n = first.GetLength(0);
+        if (n < 2 || first.GetLength(1) != n)
+        {
+            throw new InvalidOperationException("AHP matrix must be square with at least 2 criteria.");
+        }
+
+        double weightSum = 0.0;
+        for (var k = 0; k < submissions.Count; k++)
+        {
+            var (mat, w) = submissions[k];
+            if (mat == null || mat.GetLength(0) != n || mat.GetLength(1) != n)
+            {
+                throw new InvalidOperationException($"Submission #{k + 1} matrix dimensions do not match {n}x{n}.");
+            }
+
+            if (!double.IsFinite(w) || w <= NumericalEpsilon)
+            {
+                throw new InvalidOperationException($"Expert weight #{k + 1} must be finite and positive.");
+            }
+
+            ValidateMatrix(mat);
+            weightSum += w;
+        }
+
+        var normWeights = new double[submissions.Count];
+        for (var k = 0; k < submissions.Count; k++)
+        {
+            normWeights[k] = submissions[k].ExpertWeight / weightSum;
+        }
+
+        var consensusMatrix = new double[n, n];
+        for (var i = 0; i < n; i++)
+        {
+            consensusMatrix[i, i] = 1.0;
+        }
+
+        var pairConsensus = new List<GroupAHPPairConsensusItem>(n * (n - 1) / 2);
+        var logSigmaSum = 0.0;
+        var maxSigma = 1.0;
+
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = i + 1; j < n; j++)
+            {
+                var weightedLogSum = 0.0;
+                var expertVals = new double[submissions.Count];
+
+                for (var k = 0; k < submissions.Count; k++)
+                {
+                    var val = submissions[k].Matrix[i, j];
+                    expertVals[k] = val;
+                    weightedLogSum += normWeights[k] * Math.Log(val);
+                }
+
+                var aggVal = Math.Exp(weightedLogSum);
+                consensusMatrix[i, j] = aggVal;
+                consensusMatrix[j, i] = 1.0 / aggVal;
+
+                var logAgg = Math.Log(aggVal);
+                var weightedSqDiff = 0.0;
+                for (var k = 0; k < submissions.Count; k++)
+                {
+                    var diff = Math.Log(expertVals[k]) - logAgg;
+                    weightedSqDiff += normWeights[k] * diff * diff;
+                }
+
+                var sigma = Math.Exp(Math.Sqrt(Math.Max(0.0, weightedSqDiff)));
+                logSigmaSum += Math.Log(sigma);
+                if (sigma > maxSigma)
+                {
+                    maxSigma = sigma;
+                }
+
+                pairConsensus.Add(new GroupAHPPairConsensusItem
+                {
+                    RowIndex = i,
+                    ColIndex = j,
+                    AggregatedValue = aggVal,
+                    GeometricStdDev = sigma,
+                    IsHighDisagreement = sigma > 1.5 + 1e-9,
+                    ExpertValues = expertVals
+                });
+            }
+        }
+
+        var ahpResult = Calculate(consensusMatrix);
+        var pairCount = pairConsensus.Count;
+        var meanSigma = pairCount > 0 ? Math.Exp(logSigmaSum / pairCount) : 1.0;
+        var consensusScorePercent = Math.Round(
+            100.0 * Math.Clamp(1.0 - Math.Log(meanSigma) / Math.Log(9.0), 0.0, 1.0),
+            1);
+
+        return new GroupAHPCalculationResult
+        {
+            ConsensusMatrix = consensusMatrix,
+            NormalizedExpertWeights = normWeights,
+            AhpResult = ahpResult,
+            PairConsensus = pairConsensus,
+            MeanGeometricStdDev = meanSigma,
+            MaxGeometricStdDev = maxSigma,
+            HighDisagreementCount = pairConsensus.Count(x => x.IsHighDisagreement),
+            ConsensusScorePercent = consensusScorePercent
+        };
+    }
 }

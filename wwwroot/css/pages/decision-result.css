@@ -1445,3 +1445,204 @@ input[type="range"].dss-range-slider::-moz-range-thumb {
     }
 }
 
+/* =========================================================
+   PHASE 2: CRITICAL WEIGHT THRESHOLDS & CROSS-METHOD TABS
+   ========================================================= */
+
+.decision-criticality-table {
+    --label-1: "Criterion";
+    --label-2: "Base Weight";
+    --label-3: "Lower Threshold";
+    --label-4: "Upper Threshold";
+    --label-5: "Min Shift to Flip";
+    --label-6: "Challenger";
+    --label-7: "Stability";
+}
+
+.decision-cv-rankings-table {
+    --label-1: "Supplier";
+    --label-2: "AHP-TOPSIS";
+    --label-3: "AHP-VIKOR";
+    --label-4: "Hybrid-TOPSIS";
+    --label-5: "Entropy-TOPSIS";
+    --label-6: "Max Spread";
+}
+
+.decision-cv-vikor-table {
+    --label-1: "Supplier";
+    --label-2: "Rank";
+    --label-3: "Group Utility (S)";
+    --label-4: "Max Regret (R)";
+    --label-5: "Compromise (Q)";
+    --label-6: "Compromise Set";
+}
+
+.decision-cv-weights-table {
+    --label-1: "Criterion";
+    --label-2: "AHP (Subjective)";
+    --label-3: "Entropy (Objective)";
+    --label-4: "Hybrid (50/50)";
+    --label-5: "Divergence";
+}
+
+@container (width < 600px) {
+    .decision-criticality-table td:nth-child(7)::before {
+        content: var(--label-7) ": ";
+        font-weight: 600;
+        color: var(--muted);
+    }
+}
+
+.decision-critical-highlight th,
+.decision-critical-highlight td {
+    background: rgba(245, 158, 11, 0.08) !important;
+}
+
+.criticality-tier-pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.tier-highly-sensitive,
+.tier-baseline-tied {
+    background: var(--danger-soft);
+    color: var(--terracotta);
+}
+
+.tier-moderately-sensitive {
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+}
+
+.tier-robust,
+.tier-immune-no-reversal {
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+}
+
+.cv-consensus-ok {
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+}
+
+.cv-consensus-warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #b45309;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+}
+
+.cv-corr-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px 24px;
+    background: var(--canvas-soft);
+    border-bottom: 1px solid var(--border);
+}
+
+.cv-corr-card {
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-sm);
+}
+
+    .cv-corr-card span {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+    }
+
+    .cv-corr-card strong {
+        display: block;
+        margin-top: 4px;
+        font-family: var(--font-serif);
+        font-size: 17px;
+        color: var(--ink);
+    }
+
+    .cv-corr-card small {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 12px;
+    }
+
+.cv-tabs-shell {
+    padding: 0 24px 24px;
+}
+
+    .cv-tabs-shell .dss-tablist {
+        display: flex;
+        overflow-x: auto;
+        gap: 4px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 16px;
+        scrollbar-width: thin;
+    }
+
+    .cv-tabs-shell .dss-tab-btn {
+        position: relative;
+        flex: none;
+        padding: 12px 16px;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+        .cv-tabs-shell .dss-tab-btn:focus-visible {
+            outline: 2px solid var(--brand-primary, #1d4ed8);
+            outline-offset: -2px;
+        }
+
+        .cv-tabs-shell .dss-tab-btn[aria-selected="true"] {
+            color: var(--brand-primary, #1d4ed8);
+        }
+
+            .cv-tabs-shell .dss-tab-btn[aria-selected="true"]::after {
+                content: "";
+                position: absolute;
+                inset: auto 0 0;
+                border-block-end: 3px solid var(--brand-primary, #1d4ed8);
+            }
+
+.cv-chart-box {
+    height: 240px;
+    margin-bottom: 18px;
+}
+
+.cv-vikor-summary {
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    border-radius: var(--radius-sm);
+    background: var(--canvas-soft);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--ink);
+}
+
+@media (max-width: 900px) {
+    .cv-corr-strip {
+        grid-template-columns: 1fr;
+    }
+}
+
+

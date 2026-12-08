@@ -275,6 +275,49 @@ CREATE TABLE AHPCriteriaWeights (
 );
 GO
 
+-- 3.4. Phân công hội đồng chuyên gia đánh giá Group AHP
+CREATE TABLE AHPEvaluatorAssignments (
+    AssignmentID  INT IDENTITY(1,1) NOT NULL,
+    BatchID       INT            NOT NULL,
+    UserID        INT            NOT NULL,
+    ExpertWeight  DECIMAL(5,4)   NOT NULL CONSTRAINT DF_AHPEvalAssign_Weight DEFAULT (1.0000),
+    Status        NVARCHAR(20)   NOT NULL CONSTRAINT DF_AHPEvalAssign_Status DEFAULT (N'Assigned'),
+    AssignedAt    DATETIME2      NOT NULL CONSTRAINT DF_AHPEvalAssign_AssignedAt DEFAULT (SYSDATETIME()),
+    SubmittedAt   DATETIME2      NULL,
+    IndividualCR  DECIMAL(10,6)  NULL,
+    IsConsistent  BIT            NULL,
+    CONSTRAINT PK_AHPEvaluatorAssignments PRIMARY KEY (AssignmentID),
+    CONSTRAINT UQ_AHPEvaluator UNIQUE (BatchID, UserID),
+    CONSTRAINT FK_AHPEvaluator_Batch FOREIGN KEY (BatchID) REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_AHPEvaluator_User  FOREIGN KEY (UserID)  REFERENCES Users(UserID),
+    CONSTRAINT CK_AHPEvaluator_Weight CHECK (ExpertWeight > 0 AND ExpertWeight <= 10),
+    CONSTRAINT CK_AHPEvaluator_Status CHECK (Status IN (N'Assigned', N'Draft', N'Submitted'))
+);
+GO
+
+-- 3.5. Ma trận so sánh cặp AHP độc lập của từng chuyên gia
+CREATE TABLE AHPEvaluatorComparisons (
+    EvaluatorComparisonID INT IDENTITY(1,1) NOT NULL,
+    BatchID               INT            NOT NULL,
+    UserID                INT            NOT NULL,
+    CriteriaRowID         INT            NOT NULL,
+    CriteriaColID         INT            NOT NULL,
+    ComparisonValue       DECIMAL(10,4)  NOT NULL,
+    EvaluatedAt           DATETIME2      NOT NULL CONSTRAINT DF_AHPEvalComp_EvaluatedAt DEFAULT (SYSDATETIME()),
+    CONSTRAINT PK_AHPEvaluatorComparisons PRIMARY KEY (EvaluatorComparisonID),
+    CONSTRAINT UQ_AHPEvalComp UNIQUE (BatchID, UserID, CriteriaRowID, CriteriaColID),
+    CONSTRAINT FK_AHPEvalComp_Batch   FOREIGN KEY (BatchID)       REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_AHPEvalComp_User    FOREIGN KEY (UserID)        REFERENCES Users(UserID),
+    CONSTRAINT FK_AHPEvalComp_CritRow FOREIGN KEY (CriteriaRowID) REFERENCES Criteria(CriteriaID),
+    CONSTRAINT FK_AHPEvalComp_CritCol FOREIGN KEY (CriteriaColID) REFERENCES Criteria(CriteriaID),
+    CONSTRAINT CK_AHPEvalComp_Value   CHECK (ComparisonValue BETWEEN 0.1111 AND 9),
+    CONSTRAINT CK_AHPEvalComp_Diagonal CHECK (
+        (CriteriaRowID = CriteriaColID AND ComparisonValue = 1)
+        OR (CriteriaRowID <> CriteriaColID)
+    )
+);
+GO
+
 GO
 
 /* ==================== 04_TOPSIS.sql ==================== */
@@ -628,6 +671,43 @@ BEGIN
 END;
 GO
 
+-- 6.8. AHPEvaluatorComparisons: CriteriaRowID & CriteriaColID phải thuộc BatchCriteria và Batch chưa đóng
+CREATE TRIGGER TR_AHPEvaluatorComparisons_ValidateCriteria
+ON AHPEvaluatorComparisons
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi ma trận AHP chuyên gia khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchCriteria bc
+            WHERE bc.BatchID = i.BatchID AND bc.CriteriaID = i.CriteriaRowID
+        )
+        OR NOT EXISTS (
+            SELECT 1 FROM BatchCriteria bc
+            WHERE bc.BatchID = i.BatchID AND bc.CriteriaID = i.CriteriaColID
+        )
+    )
+    BEGIN
+        RAISERROR(N'CriteriaRowID và CriteriaColID phải thuộc danh sách BatchCriteria của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
 GO
 
 /* ==================== 07_Indexes.sql ==================== */
@@ -657,6 +737,8 @@ CREATE INDEX IX_Reports_BatchID_GeneratedAt     ON Reports(BatchID, GeneratedAt 
 CREATE INDEX IX_Approvals_BatchID_ApprovalDate  ON Approvals(BatchID, ApprovalDate DESC);
 CREATE INDEX IX_AuditLogs_ActionTime            ON AuditLogs(ActionTime DESC);
 CREATE INDEX IX_BatchRoundSnapshots_Batch       ON BatchRoundSnapshots(BatchID, CreatedAt DESC);
+CREATE INDEX IX_AHPEvaluator_Batch              ON AHPEvaluatorAssignments(BatchID, Status);
+CREATE INDEX IX_AHPEvalComp_Batch_User          ON AHPEvaluatorComparisons(BatchID, UserID);
 GO
 
 GO
