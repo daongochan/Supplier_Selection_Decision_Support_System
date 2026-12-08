@@ -1,0 +1,413 @@
+@model SupplierSelectionDSS.Models.EvaluationBatchEditViewModel
+
+@{
+    ViewData["Title"] = $"Edit Draft Batch - {Model.BatchCode}";
+
+    var productGroups =
+        ViewBag.ProductGroups
+        as List<SupplierSelectionDSS.Data.Entities.ProductGroup>
+        ?? new();
+
+    var criteria =
+        ViewBag.Criteria
+        as List<SupplierSelectionDSS.Models.BatchCriteriaOptionViewModel>
+        ?? new();
+
+    var suppliers =
+        ViewBag.Suppliers
+        as List<SupplierSelectionDSS.Models.BatchSupplierOptionViewModel>
+        ?? new();
+
+    var selectedSupplierCount =
+        Model.SelectedSupplierIds?.Count ?? 0;
+
+    var selectedCriteriaCount =
+        Model.SelectedCriteriaIds?.Count ?? 0;
+}
+
+@section Styles {
+    <link rel="stylesheet" href="~/css/pages/evaluation-batch.css" asp-append-version="true" />
+}
+
+<!-- =========================================================
+     PAGE HEADER
+     ========================================================= -->
+
+<div class="page-header evaluation-create-header">
+
+    <div>
+        <div class="page-eyebrow">
+            EDIT DRAFT BATCH
+        </div>
+
+        <h1 class="page-title">
+            Edit @Model.BatchCode
+        </h1>
+
+        <p class="page-description">
+            Adjust scope, participating suppliers, evaluation criteria, and schedule before starting the evaluation workflow.
+        </p>
+    </div>
+
+    <a asp-action="Details"
+       asp-route-id="@Model.BatchId"
+       class="btn-outline">
+        <i class="bi bi-arrow-left"></i>
+        <span>Back to Batch</span>
+    </a>
+
+</div>
+
+<!-- =========================================================
+     EDIT WORKSPACE
+     ========================================================= -->
+
+<div class="evaluation-create-shell">
+
+    <div class="evaluation-create-stepper">
+        <div class="create-step active">
+            <div class="create-step-number">01</div>
+            <div class="create-step-copy">
+                <strong>Identity</strong>
+                <span>Batch details</span>
+            </div>
+        </div>
+        <div class="create-step-line"></div>
+        <div class="create-step">
+            <div class="create-step-number">02</div>
+            <div class="create-step-copy">
+                <strong>Scope</strong>
+                <span>Product group</span>
+            </div>
+        </div>
+        <div class="create-step-line"></div>
+        <div class="create-step">
+            <div class="create-step-number">03</div>
+            <div class="create-step-copy">
+                <strong>Suppliers</strong>
+                <span>Participants</span>
+            </div>
+        </div>
+        <div class="create-step-line"></div>
+        <div class="create-step">
+            <div class="create-step-number">04</div>
+            <div class="create-step-copy">
+                <strong>Criteria</strong>
+                <span>Evaluation basis</span>
+            </div>
+        </div>
+        <div class="create-step-line"></div>
+        <div class="create-step">
+            <div class="create-step-number">05</div>
+            <div class="create-step-copy">
+                <strong>Period</strong>
+                <span>Timeline</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="evaluation-create-grid">
+
+        <!-- MAIN FORM -->
+        <div class="evaluation-create-main">
+            <div class="form-card evaluation-batch-form">
+                <form asp-action="Edit"
+                      asp-route-id="@Model.BatchId"
+                      method="post"
+                      id="batchForm">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" asp-for="BatchId" />
+                    <input type="hidden" asp-for="RowVersion" />
+                    <input type="hidden" asp-for="CurrentStatus" />
+
+                    <div asp-validation-summary="ModelOnly"
+                         class="validation-summary">
+                    </div>
+
+                    <!-- 01 IDENTITY -->
+                    <section class="create-section">
+                        <div class="create-section-heading">
+                            <div class="create-section-index">01</div>
+                            <div>
+                                <div class="page-eyebrow">IDENTITY</div>
+                                <h2>Batch details</h2>
+                                <p>Update code, name, or description for this draft batch.</p>
+                            </div>
+                        </div>
+
+                        <div class="form-grid">
+                            <div class="form-group">
+                                <label asp-for="BatchCode">Batch code</label>
+                                <input asp-for="BatchCode"
+                                       class="form-control"
+                                       maxlength="20"
+                                       placeholder="BAT-001"
+                                       autocomplete="off" />
+                                <span asp-validation-for="BatchCode" class="text-danger"></span>
+                            </div>
+
+                            <div class="form-group">
+                                <label asp-for="BatchName">Batch name</label>
+                                <input asp-for="BatchName"
+                                       class="form-control"
+                                       maxlength="200"
+                                       placeholder="Q4 Supplier Evaluation"
+                                       autocomplete="off" />
+                                <span asp-validation-for="BatchName" class="text-danger"></span>
+                            </div>
+
+                            <div class="form-group form-group-full">
+                                <label asp-for="Description">Description</label>
+                                <textarea asp-for="Description"
+                                          class="form-control create-description"
+                                          maxlength="500"
+                                          placeholder="Brief description of batch scope and evaluation objectives..."></textarea>
+                                <div class="field-helper">Maximum 500 characters.</div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 02 SCOPE -->
+                    <section class="create-section">
+                        <div class="create-section-heading">
+                            <div class="create-section-index">02</div>
+                            <div>
+                                <div class="page-eyebrow">SCOPE</div>
+                                <h2>Evaluation scope</h2>
+                                <p>Select a product group or service category. Suppliers will be filtered by this group.</p>
+                            </div>
+                        </div>
+
+                        <div class="create-scope-card">
+                            <div class="create-scope-icon">
+                                <i class="bi bi-box-seam"></i>
+                            </div>
+                            <div class="create-scope-content">
+                                <label asp-for="GroupId">Product group</label>
+                                <select asp-for="GroupId"
+                                        class="form-control"
+                                        id="groupSelect">
+                                    <option value="">Select a product group</option>
+                                    @foreach (var group in productGroups)
+                                    {
+                                        <option value="@group.GroupId">
+                                            @group.GroupCode — @group.GroupName
+                                        </option>
+                                    }
+                                </select>
+                                <span asp-validation-for="GroupId" class="text-danger"></span>
+                                <span class="field-helper">Only active product groups are displayed.</span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 03 SUPPLIERS -->
+                    <section class="create-section">
+                        <div class="create-section-heading">
+                            <div class="create-section-index">03</div>
+                            <div>
+                                <div class="page-eyebrow">SUPPLIERS</div>
+                                <h2>Participating suppliers</h2>
+                                <p>Select active suppliers belonging to the chosen product group.</p>
+                            </div>
+                        </div>
+
+                        <div class="selection-header">
+                            <div>
+                                <strong>Available suppliers</strong>
+                                <span>Select at least 2 suppliers.</span>
+                            </div>
+                            <span class="selection-counter" id="supplierCounter">
+                                @selectedSupplierCount selected
+                            </span>
+                        </div>
+
+                        <div id="supplierContainer" class="selection-grid create-selection-grid">
+                            @if (suppliers.Any())
+                            {
+                                foreach (var supplier in suppliers)
+                                {
+                                    var isChecked = Model.SelectedSupplierIds?.Contains(supplier.SupplierId) == true;
+                                    <label class="selection-card @(isChecked ? "selected" : "")">
+                                        <input type="checkbox"
+                                               name="SelectedSupplierIds"
+                                               value="@supplier.SupplierId"
+                                               @(isChecked ? "checked" : null) />
+                                        <span class="selection-card-check">
+                                            <i class="bi bi-check"></i>
+                                        </span>
+                                        <span class="selection-card-content">
+                                            <strong>@supplier.SupplierCode</strong>
+                                            <span class="selection-item-name">@supplier.SupplierName</span>
+                                        </span>
+                                        <i class="bi bi-building selection-card-icon"></i>
+                                    </label>
+                                }
+                            }
+                            else
+                            {
+                                <div class="selection-empty create-selection-empty">
+                                    <i class="bi bi-building"></i>
+                                    <strong>No Suppliers Available</strong>
+                                    <span>Select a product group to load the supplier list.</span>
+                                </div>
+                            }
+                        </div>
+                    </section>
+
+                    <!-- 04 CRITERIA -->
+                    <section class="create-section">
+                        <div class="create-section-heading">
+                            <div class="create-section-index">04</div>
+                            <div>
+                                <div class="page-eyebrow">CRITERIA</div>
+                                <h2>Evaluation criteria</h2>
+                                <p>Select active criteria to be used in AHP–TOPSIS.</p>
+                            </div>
+                        </div>
+
+                        <div class="selection-header">
+                            <div>
+                                <strong>Available criteria</strong>
+                                <span>Select at least 2 criteria.</span>
+                            </div>
+                            <span class="selection-counter" id="criteriaCounter">
+                                @selectedCriteriaCount selected
+                            </span>
+                        </div>
+
+                        <div class="selection-grid create-selection-grid">
+                            @foreach (var criterion in criteria)
+                            {
+                                var isChecked = Model.SelectedCriteriaIds?.Contains(criterion.CriteriaId) == true;
+                                <label class="selection-card @(isChecked ? "selected" : "")">
+                                    <input type="checkbox"
+                                           name="SelectedCriteriaIds"
+                                           value="@criterion.CriteriaId"
+                                           @(isChecked ? "checked" : null) />
+                                    <span class="selection-card-check">
+                                        <i class="bi bi-check"></i>
+                                    </span>
+                                    <span class="selection-card-content">
+                                        <strong>@criterion.CriteriaCode</strong>
+                                        <span class="selection-item-name">@criterion.CriteriaName</span>
+                                        <span class="selection-item-meta">
+                                            @criterion.CriteriaType
+                                            @if (!string.IsNullOrWhiteSpace(criterion.Unit))
+                                            {
+                                                @: · @criterion.Unit
+                                            }
+                                        </span>
+                                    </span>
+                                    <i class="bi bi-sliders2 selection-card-icon"></i>
+                                </label>
+                            }
+                        </div>
+                    </section>
+
+                    <!-- 05 PERIOD -->
+                    <section class="create-section">
+                        <div class="create-section-heading">
+                            <div class="create-section-index">05</div>
+                            <div>
+                                <div class="page-eyebrow">PERIOD</div>
+                                <h2>Evaluation period</h2>
+                                <p>Update the scheduled timeframe for the evaluation batch.</p>
+                            </div>
+                        </div>
+
+                        <div class="form-grid">
+                            <div class="form-group">
+                                <label asp-for="StartDate">Start date</label>
+                                <input asp-for="StartDate" type="date" class="form-control" />
+                                <span asp-validation-for="StartDate" class="text-danger"></span>
+                            </div>
+
+                            <div class="form-group">
+                                <label asp-for="EndDate">End date</label>
+                                <input asp-for="EndDate" type="date" class="form-control" />
+                                <span asp-validation-for="EndDate" class="text-danger"></span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- ACTIONS -->
+                    <div class="create-form-actions">
+                        <a asp-action="Details"
+                           asp-route-id="@Model.BatchId"
+                           class="btn-outline">
+                            Cancel
+                        </a>
+
+                        <button type="submit" class="btn-primary">
+                            <i class="bi bi-check2"></i>
+                            Save changes
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- SUMMARY SIDEBAR -->
+        <aside class="evaluation-create-sidebar">
+            <div class="create-summary-card">
+                <div class="page-eyebrow">BATCH SUMMARY</div>
+                <h3>Review before saving.</h3>
+                <p>Verify updated batch scope and parameters before saving changes.</p>
+
+                <div class="create-summary-item">
+                    <div class="create-summary-item-icon"><i class="bi bi-box-seam"></i></div>
+                    <div>
+                        <span>Product group</span>
+                        <strong id="summaryGroup">Not selected</strong>
+                    </div>
+                </div>
+
+                <div class="create-summary-item">
+                    <div class="create-summary-item-icon"><i class="bi bi-building"></i></div>
+                    <div>
+                        <span>Suppliers</span>
+                        <strong id="summarySuppliers">@selectedSupplierCount</strong>
+                    </div>
+                </div>
+
+                <div class="create-summary-item">
+                    <div class="create-summary-item-icon"><i class="bi bi-sliders2"></i></div>
+                    <div>
+                        <span>Criteria</span>
+                        <strong id="summaryCriteria">@selectedCriteriaCount</strong>
+                    </div>
+                </div>
+
+                <div class="create-summary-item">
+                    <div class="create-summary-item-icon"><i class="bi bi-calendar3"></i></div>
+                    <div>
+                        <span>Period</span>
+                        <strong id="summaryPeriod">Not set</strong>
+                    </div>
+                </div>
+
+                <div class="create-summary-divider"></div>
+
+                <div class="create-readiness">
+                    <div class="create-readiness-dot" id="readinessDot"></div>
+                    <div>
+                        <strong id="readinessTitle" data-ready-title="Ready to save">
+                            Incomplete setup
+                        </strong>
+                        <span id="readinessText">
+                            Select product group, suppliers, and criteria.
+                        </span>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+    </div>
+
+</div>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+    <partial name="_BatchFormScripts" />
+}

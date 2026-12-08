@@ -286,6 +286,26 @@
                                             <span>View Details</span>
                                         </a>
 
+                                        @if (User.IsInRole("Administrator") || User.IsInRole("PurchasingStaff"))
+                                        {
+                                            @if (batch.Status == "Draft")
+                                            {
+                                                <a asp-action="Edit"
+                                                   asp-route-id="@batch.BatchId"
+                                                   class="batch-action-item">
+                                                    <i class="bi bi-pencil-square"></i>
+                                                    <span>Edit Draft</span>
+                                                </a>
+                                            }
+
+                                            <a asp-action="Clone"
+                                               asp-route-id="@batch.BatchId"
+                                               class="batch-action-item">
+                                                <i class="bi bi-copy"></i>
+                                                <span>Clone Batch</span>
+                                            </a>
+                                        }
+
                                         @if (batch.Status == "Evaluating")
                                         {
                                             <a asp-controller="Evaluation"

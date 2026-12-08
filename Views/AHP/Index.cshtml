@@ -17,6 +17,23 @@
     var isConsistent =
         hasResult &&
         Model.Result!.IsConsistent;
+
+    var totalPairCount = criteriaCount * (criteriaCount - 1) / 2;
+    var criteriaJson = System.Text.Json.JsonSerializer.Serialize(
+        Model.Criteria.Select(c => new
+        {
+            id = c.CriteriaId,
+            code = c.CriteriaCode,
+            name = c.CriteriaName
+        }));
+    var suggestionsJson = hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any()
+        ? System.Text.Json.JsonSerializer.Serialize(
+            Model.Result.InconsistencySuggestions.Select(s => new
+            {
+                rowId = s.CriteriaRowId,
+                colId = s.CriteriaColId
+            }))
+        : "[]";
 }
 
 @section Styles {
@@ -241,6 +258,43 @@
 
 
 <!-- =========================================================
+     TEMPLATE LOADER (CONSISTENT BATCHES)
+     ========================================================= -->
+@if (canCalculate && Model.TemplateBatches.Any())
+{
+    <div class="ahp-template-bar">
+        <div class="ahp-template-copy">
+            <div class="page-eyebrow">MATRIX TEMPLATE</div>
+            <strong>Copy consistent pairwise weights</strong>
+            <span>Pre-fill matching criteria pairs from a previously validated batch.</span>
+        </div>
+
+        <div class="ahp-template-controls">
+            <label for="ahpTemplateSelect" class="sr-only">Consistent template batch</label>
+            <select id="ahpTemplateSelect" class="form-control ahp-template-select">
+                <option value="">Select a template batch...</option>
+                @foreach (var tpl in Model.TemplateBatches)
+                {
+                    <option value="@tpl.BatchId">
+                        @tpl.BatchCode — @tpl.BatchName (@tpl.MatchingPairCount/@tpl.TotalPairCount pairs · CR = @tpl.CRValue.ToString("0.0000"))
+                    </option>
+                }
+            </select>
+            <button type="button"
+                    id="ahpLoadTemplateBtn"
+                    class="btn-outline"
+                    data-template-base-url="/EvaluationBatch/@Model.BatchId/AHP/Template/">
+                <i class="bi bi-clipboard-check"></i>
+                <span>Load matrix</span>
+            </button>
+        </div>
+
+        <div id="ahpTemplateStatus" class="ahp-template-status" role="status" aria-live="polite"></div>
+    </div>
+}
+
+
+<!-- =========================================================
      PAIRWISE MATRIX
      ========================================================= -->
 
@@ -254,7 +308,11 @@
                               {
                                   batchId = Model.BatchId
                               })"
-          id="ahpForm">
+          id="ahpForm"
+          data-can-edit="@(canCalculate ? "true" : "false")"
+          data-criteria='@Html.Raw(criteriaJson)'
+          data-total-pairs="@totalPairCount"
+          data-initial-inconsistent='@Html.Raw(suggestionsJson)'>
 
         @Html.AntiForgeryToken()
 
@@ -353,8 +411,18 @@
                                 var isUpperTriangle =
                                     rowIndex < colIndex;
 
+                                var isFlaggedInconsistent =
+                                    isUpperTriangle &&
+                                    hasResult &&
+                                    !isConsistent &&
+                                    Model.Result!.InconsistencySuggestions.Any(s =>
+                                        s.CriteriaRowId == rowCriterion.CriteriaId &&
+                                        s.CriteriaColId == colCriterion.CriteriaId);
 
-                                <td>
+
+                                <td class="@(isFlaggedInconsistent ? "ahp-cell-inconsistent" : "")"
+                                    data-cell-row="@rowCriterion.CriteriaId"
+                                    data-cell-col="@colCriterion.CriteriaId">
 
                                     @if (isDiagonal)
                                     {
@@ -450,6 +518,106 @@
             </table>
 
         </div>
+
+
+<!-- =================================================
+             LIVE CONSISTENCY PREVIEW & REPAIR SUGGESTIONS
+             ================================================= -->
+
+        @if (criteriaCount >= 2)
+        {
+            <div class="ahp-live-preview" id="ahpLivePreview" role="status" aria-live="polite">
+                <div class="ahp-live-header">
+                    <div>
+                        <div class="page-eyebrow">LIVE DIAGNOSTICS · RGMM</div>
+                        <h3 class="ahp-live-title">Real-time consistency preview</h3>
+                    </div>
+
+                    <div class="ahp-live-badges">
+                        <span class="ahp-unsaved-pill" id="ahpUnsavedBadge" hidden>
+                            <i class="bi bi-dot"></i> Unsaved edits
+                        </span>
+                        <span class="ahp-live-badge ahp-live-incomplete" id="ahpLiveStatusBadge">
+                            Checking matrix...
+                        </span>
+                    </div>
+                </div>
+
+                <div class="ahp-live-metrics">
+                    <div class="ahp-live-metric">
+                        <span>Pairs Completed</span>
+                        <strong id="ahpLivePairs">0 / @totalPairCount</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>λmax</span>
+                        <strong id="ahpLiveLambda">—</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>CI</span>
+                        <strong id="ahpLiveCi">—</strong>
+                    </div>
+                    <div class="ahp-live-metric">
+                        <span>RI</span>
+                        <strong id="ahpLiveRi">—</strong>
+                    </div>
+                    <div class="ahp-live-metric ahp-live-metric-cr">
+                        <span>CR (≤ 0.10)</span>
+                        <strong id="ahpLiveCr">—</strong>
+                    </div>
+                </div>
+
+                <div class="ahp-live-weights" id="ahpLiveWeights"></div>
+            </div>
+
+            <div class="ahp-repair-panel"
+                 id="ahpRepairPanel"
+                 @(hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any() ? null : "hidden")>
+                <div class="ahp-repair-header">
+                    <div class="page-eyebrow">CONSISTENCY COACH</div>
+                    <h3>Suggested adjustments to reduce CR</h3>
+                    <p>Top pairwise judgments diverging from the implied RGMM priority ratios. Apply a suggestion to preview its impact before saving.</p>
+                </div>
+
+                <div class="ahp-repair-list" id="ahpRepairList">
+                    @if (hasResult && !isConsistent && Model.Result!.InconsistencySuggestions.Any())
+                    {
+                        foreach (var sug in Model.Result.InconsistencySuggestions)
+                        {
+                            <div class="ahp-repair-card">
+                                <div class="ahp-repair-card-info">
+                                    <div class="ahp-repair-pair">
+                                        <strong>@sug.CriteriaRowCode</strong> vs <strong>@sug.CriteriaColCode</strong>
+                                        <span class="ahp-repair-names">(@sug.CriteriaRowName vs @sug.CriteriaColName)</span>
+                                    </div>
+                                    <div class="ahp-repair-shift">
+                                        <span class="ahp-shift-chip">Current: <strong>@sug.CurrentCode</strong></span>
+                                        <i class="bi bi-arrow-right"></i>
+                                        <span class="ahp-shift-chip ahp-shift-target">Suggested: <strong>@sug.SuggestedCode</strong></span>
+                                        <span class="ahp-projected-cr @(sug.ProjectedIsConsistent ? "is-consistent" : "")">
+                                            Projected CR: @sug.ProjectedCR.ToString("0.0000")
+                                            @(sug.ProjectedIsConsistent ? " (Consistent ✓)" : "")
+                                        </span>
+                                    </div>
+                                    <p class="ahp-repair-explanation">@sug.Explanation</p>
+                                </div>
+
+                                @if (canCalculate)
+                                {
+                                    <button type="button"
+                                            class="btn-outline ahp-apply-suggestion-btn"
+                                            data-apply-row="@sug.CriteriaRowId"
+                                            data-apply-col="@sug.CriteriaColId"
+                                            data-apply-code="@sug.SuggestedCode">
+                                        <i class="bi bi-magic"></i>
+                                        <span>Apply suggestion</span>
+                                    </button>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
 
 
 <!-- =================================================

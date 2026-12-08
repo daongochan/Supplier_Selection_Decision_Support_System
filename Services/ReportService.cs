@@ -4,6 +4,8 @@ using SupplierSelectionDSS.Data.Entities;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Infrastructure.Exports;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using SupplierSelectionDSS.Constants;
 
@@ -780,6 +782,10 @@ public class ReportService
                 .FirstOrDefaultAsync();
 
 
+        var reevalCount = await _context.BatchRoundSnapshots
+            .AsNoTracking()
+            .CountAsync(x => x.BatchId == batchId && x.SnapshotType == "Reevaluation");
+
         var reportData = new ReportData
         {
             Batch = batch,
@@ -789,7 +795,10 @@ public class ReportService
             AhpComparisons = ahpComparisons,
             Ideals = ideals,
             TopsisResults = topsis,
-            Approval = approval
+            Approval = approval,
+            MethodVersion = BatchSnapshotPayload.CurrentMethodVersion,
+            RoundNumber = reevalCount + 1,
+            LogoImagePath = ResolveLogoImagePath()
         };
 
         var topsisWs = await _topsisService.GetWorkspaceAsync(batchId);
@@ -1028,6 +1037,9 @@ public class ReportService
             IsFinal = true
         };
 
+        var snapshotSha256 = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(snapshotRow.SnapshotData)));
+
         return new ReportData
         {
             Batch = frozenBatch,
@@ -1040,8 +1052,25 @@ public class ReportService
             Approval = approval,
             NormalizedMatrix = snap.NormalizedMatrix ?? new List<TOPSISMatrixRowViewModel>(),
             WeightedMatrix = snap.WeightedMatrix ?? new List<TOPSISMatrixRowViewModel>(),
-            SensitivityAnalysis = snap.SensitivityAnalysis
+            SensitivityAnalysis = snap.SensitivityAnalysis,
+            MethodVersion = string.IsNullOrWhiteSpace(snap.MethodVersion)
+                ? BatchSnapshotPayload.CurrentMethodVersion
+                : snap.MethodVersion,
+            SnapshotSha256 = snapshotSha256,
+            RoundNumber = snap.RoundNumber > 0 ? snap.RoundNumber : 1,
+            LogoImagePath = ResolveLogoImagePath()
         };
+    }
+
+    private string? ResolveLogoImagePath()
+    {
+        if (string.IsNullOrWhiteSpace(_environment.WebRootPath))
+        {
+            return null;
+        }
+
+        var candidate = Path.Combine(_environment.WebRootPath, "images", "app-logo.png");
+        return File.Exists(candidate) ? candidate : null;
     }
 
 

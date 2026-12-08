@@ -65,5 +65,47 @@ public class DecisionResultViewModel
 
     public List<RoundSnapshotSummaryViewModel> RoundSnapshots { get; set; }
         = new();
+
+    public DecisionWhatIfPayloadViewModel? WhatIfData { get; set; }
+
+    public List<DecisionComparableRoundViewModel> ComparableRounds { get; set; }
+        = new();
+}
+
+public class DecisionWhatIfPayloadViewModel
+{
+    public List<DecisionWhatIfCriterionViewModel> Criteria { get; set; } = new();
+    public List<DecisionWhatIfSupplierViewModel> Suppliers { get; set; } = new();
+}
+
+public class DecisionWhatIfCriterionViewModel
+{
+    public int CriteriaId { get; set; }
+    public string CriteriaCode { get; set; } = string.Empty;
+    public string CriteriaName { get; set; } = string.Empty;
+    public string CriteriaType { get; set; } = string.Empty;
+    public double BaseWeight { get; set; }
+}
+
+public class DecisionWhatIfSupplierViewModel
+{
+    public int SupplierId { get; set; }
+    public string SupplierCode { get; set; } = string.Empty;
+    public string SupplierName { get; set; } = string.Empty;
+    public int BaselineRank { get; set; }
+    public double BaselineCloseness { get; set; }
+    public List<double> Scores { get; set; } = new();
+}
+
+public class DecisionComparableRoundViewModel
+{
+    public string RoundKey { get; set; } = string.Empty;
+    public int RoundNumber { get; set; }
+    public string Label { get; set; } = string.Empty;
+    public string SnapshotType { get; set; } = string.Empty;
+    public DateTime Timestamp { get; set; }
+    public decimal? AhpCrValue { get; set; }
+    public List<DecisionRankingViewModel> Ranking { get; set; } = new();
+    public List<BatchSnapshotWeightItem> Weights { get; set; } = new();
 }
 

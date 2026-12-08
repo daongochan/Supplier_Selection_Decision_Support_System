@@ -1,0 +1,677 @@
+/**
+ * Decision Result Page Interactions:
+ * 1. Approval override validation & notes synchronization
+ * 2. Sensitivity Analysis Chart.js visualization
+ * 3. Interactive What-If TOPSIS Weight Simulator (proportional rebalancing + real-time Chart.js)
+ * 4. Round-to-Round Comparison (Diff)
+ */
+(function () {
+    "use strict";
+
+    const NUMERICAL_EPSILON = 1e-12;
+    const TIE_TOLERANCE = 1e-6;
+
+    function parseJsonElement(id) {
+        const el = document.getElementById(id);
+        if (!el) return null;
+        try {
+            return JSON.parse(el.textContent || "null");
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // =========================================================
+    // 1. APPROVAL OVERRIDE VALIDATION
+    // =========================================================
+    function initApprovalForm() {
+        const radios = document.querySelectorAll('input[name="supplierId"]');
+        const notesBadge = document.getElementById("rankWarningBadge");
+        const notesInput = document.getElementById("approvalNotesInput");
+        const form = document.getElementById("approvalForm");
+        const rejectForm = document.getElementById("rejectForm");
+        const reevaluateForm = document.getElementById("reevaluateForm");
+        const rejectNotesHidden = document.getElementById("rejectNotesHidden");
+        const reevaluateNotesHidden = document.getElementById("reevaluateNotesHidden");
+
+        function syncSecondaryNotes() {
+            const val = notesInput ? notesInput.value : "";
+            if (rejectNotesHidden) rejectNotesHidden.value = val;
+            if (reevaluateNotesHidden) reevaluateNotesHidden.value = val;
+        }
+
+        if (notesInput) {
+            notesInput.addEventListener("input", syncSecondaryNotes);
+        }
+        if (rejectForm) {
+            rejectForm.addEventListener("submit", syncSecondaryNotes);
+        }
+        if (reevaluateForm) {
+            reevaluateForm.addEventListener("submit", syncSecondaryNotes);
+        }
+
+        function updateNotesRequirement() {
+            const selectedRadio = document.querySelector('input[name="supplierId"]:checked');
+            if (!selectedRadio) return;
+            const label = selectedRadio.closest(".decision-supplier-option");
+            const rankEl = label ? label.querySelector(".decision-supplier-rank") : null;
+            const isRank1 = Boolean(rankEl && rankEl.textContent.includes("#1"));
+
+            if (isRank1) {
+                if (notesBadge) notesBadge.style.display = "none";
+                if (notesInput) {
+                    notesInput.removeAttribute("required");
+                    notesInput.setCustomValidity("");
+                }
+            } else {
+                if (notesBadge) notesBadge.style.display = "inline-flex";
+                if (notesInput) {
+                    notesInput.setAttribute("required", "required");
+                    if (!notesInput.value.trim()) {
+                        notesInput.setCustomValidity("Justification is required when selecting a non-Rank-1 supplier.");
+                    } else {
+                        notesInput.setCustomValidity("");
+                    }
+                }
+            }
+        }
+
+        radios.forEach(function (r) {
+            r.addEventListener("change", updateNotesRequirement);
+        });
+        if (notesInput) {
+            notesInput.addEventListener("input", updateNotesRequirement);
+        }
+        updateNotesRequirement();
+
+        if (form) {
+            form.addEventListener("submit", function (e) {
+                updateNotesRequirement();
+                const selectedRadio = document.querySelector('input[name="supplierId"]:checked');
+                if (!selectedRadio) return;
+                const label = selectedRadio.closest(".decision-supplier-option");
+                const rankEl = label ? label.querySelector(".decision-supplier-rank") : null;
+                const isRank1 = Boolean(rankEl && rankEl.textContent.includes("#1"));
+                if (!isRank1 && (!notesInput || !notesInput.value.trim())) {
+                    e.preventDefault();
+                    if (notesInput) {
+                        notesInput.reportValidity();
+                        notesInput.focus();
+                    }
+                }
+            });
+        }
+    }
+
+    // =========================================================
+    // 2. SENSITIVITY ANALYSIS CHART
+    // =========================================================
+    function initSensitivityChart() {
+        const canvas = document.getElementById("sensitivityChartCanvas");
+        const data = parseJsonElement("sensitivityChartData");
+        if (!canvas || !data || typeof window.Chart !== "function") return;
+
+        const colors = (data.stableCounts || []).map(function (count, idx) {
+            const total = (data.totalCounts && data.totalCounts[idx]) || 4;
+            if (count >= total) return "rgba(21, 128, 61, 0.85)";
+            if (count >= Math.ceil(total / 2)) return "rgba(217, 119, 6, 0.85)";
+            return "rgba(185, 28, 28, 0.85)";
+        });
+
+        new window.Chart(canvas, {
+            type: "bar",
+            data: {
+                labels: data.labels || [],
+                datasets: [{
+                    label: "Stable Scenarios (out of 4)",
+                    data: data.stableCounts || [],
+                    backgroundColor: colors,
+                    borderRadius: 6,
+                    maxBarThickness: 28
+                }]
+            },
+            options: {
+                indexAxis: "y",
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            title: function (items) {
+                                const idx = items[0] ? items[0].dataIndex : 0;
+                                return (data.labels[idx] || "") + " — " + (data.names[idx] || "");
+                            },
+                            label: function (item) {
+                                const idx = item.dataIndex;
+                                const total = (data.totalCounts && data.totalCounts[idx]) || 4;
+                                return "Stable in " + item.raw + " / " + total + " perturbation scenarios";
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        min: 0,
+                        max: 4,
+                        ticks: { stepSize: 1 },
+                        title: { display: true, text: "Scenarios Retaining Rank #1" }
+                    },
+                    y: {
+                        grid: { display: false }
+                    }
+                }
+            }
+        });
+    }
+
+    // =========================================================
+    // 3. INTERACTIVE WHAT-IF SIMULATOR (TOPSIS IN JS)
+    // =========================================================
+    function computeTopsis(suppliers, criteria, weights) {
+        const m = suppliers.length;
+        const n = criteria.length;
+
+        // 1. Vector normalization with maxAbs scaling
+        const normalized = Array.from({ length: m }, () => new Array(n).fill(0));
+        for (let j = 0; j < n; j++) {
+            let maxAbs = 0;
+            for (let i = 0; i < m; i++) {
+                const a = Math.abs(suppliers[i].scores[j]);
+                if (a > maxAbs) maxAbs = a;
+            }
+            if (maxAbs <= NUMERICAL_EPSILON) {
+                continue;
+            }
+            let scaledSqSum = 0;
+            for (let i = 0; i < m; i++) {
+                const s = suppliers[i].scores[j] / maxAbs;
+                scaledSqSum += s * s;
+            }
+            const denom = Math.sqrt(scaledSqSum);
+            for (let i = 0; i < m; i++) {
+                normalized[i][j] = (suppliers[i].scores[j] / maxAbs) / denom;
+            }
+        }
+
+        // 2. Weighted normalized matrix
+        const weighted = Array.from({ length: m }, (_, i) =>
+            criteria.map((_, j) => normalized[i][j] * weights[j])
+        );
+
+        // 3. PIS & NIS
+        const pis = new Array(n);
+        const nis = new Array(n);
+        for (let j = 0; j < n; j++) {
+            const col = weighted.map(r => r[j]);
+            const isCost = String(criteria[j].criteriaType || "").toLowerCase() === "cost";
+            if (isCost) {
+                pis[j] = Math.min.apply(null, col);
+                nis[j] = Math.max.apply(null, col);
+            } else {
+                pis[j] = Math.max.apply(null, col);
+                nis[j] = Math.min.apply(null, col);
+            }
+        }
+
+        // 4. Distances & Closeness Coefficient
+        const items = suppliers.map(function (sup, i) {
+            let sqP = 0;
+            let sqN = 0;
+            for (let j = 0; j < n; j++) {
+                const dp = weighted[i][j] - pis[j];
+                const dn = weighted[i][j] - nis[j];
+                sqP += dp * dp;
+                sqN += dn * dn;
+            }
+            const dPlus = Math.sqrt(sqP);
+            const dMinus = Math.sqrt(sqN);
+            const denom = dPlus + dMinus;
+            const cc = denom <= NUMERICAL_EPSILON ? 0 : dMinus / denom;
+
+            return {
+                supplierId: sup.supplierId,
+                supplierCode: sup.supplierCode,
+                supplierName: sup.supplierName,
+                baselineRank: sup.baselineRank,
+                baselineCloseness: sup.baselineCloseness,
+                dPlus,
+                dMinus,
+                cc,
+                rankNo: 1
+            };
+        });
+
+        // 5. Standard Competition Ranking ("1224") matching TOPSISCalculationService
+        items.sort(function (a, b) {
+            if (Math.abs(b.cc - a.cc) > 0) return b.cc - a.cc;
+            return a.dPlus - b.dPlus;
+        });
+
+        for (let r = 0; r < items.length; r++) {
+            if (r > 0) {
+                const prev = items[r - 1];
+                const curr = items[r];
+                const ccEq = Math.abs(prev.cc - curr.cc) <= TIE_TOLERANCE;
+                const pisEq = Math.abs(prev.dPlus - curr.dPlus) <= TIE_TOLERANCE;
+                if (ccEq && pisEq) {
+                    curr.rankNo = prev.rankNo;
+                    continue;
+                }
+            }
+            items[r].rankNo = r + 1;
+        }
+
+        return items;
+    }
+
+    function syncSliderCssProps(slider, basePct) {
+        const val = parseFloat(slider.value) || 0;
+        slider.style.setProperty("--attr-min", slider.min || "0.1");
+        slider.style.setProperty("--attr-max", slider.max || "99");
+        slider.style.setProperty("--control-value", String(val));
+        slider.setAttribute(
+            "aria-valuetext",
+            val.toFixed(1) + "% (baseline " + basePct.toFixed(1) + "%)"
+        );
+    }
+
+    function initWhatIfSimulator() {
+        const data = parseJsonElement("whatIfDataJson");
+        const sliders = Array.from(document.querySelectorAll(".whatif-slider"));
+        if (!data || !data.criteria || !data.suppliers || !sliders.length) return;
+
+        const criteria = data.criteria;
+        const suppliers = data.suppliers;
+        const n = criteria.length;
+
+        let currentWeights = criteria.map(c => Number(c.baseWeight));
+        const baselineWeights = currentWeights.slice();
+
+        const sumBadge = document.getElementById("whatIfWeightSumBadge");
+        const liveSummary = document.getElementById("whatIfLiveSummary");
+        const rankingBody = document.getElementById("whatIfRankingBody");
+        const resetBtn = document.getElementById("whatIfResetBtn");
+        const equalBtn = document.getElementById("whatIfEqualBtn");
+        const chartCanvas = document.getElementById("whatIfChartCanvas");
+
+        const baselineTop = suppliers.slice().sort((a, b) => a.baselineRank - b.baselineRank)[0];
+
+        let whatIfChart = null;
+        if (chartCanvas && typeof window.Chart === "function") {
+            const orderedBase = suppliers.slice().sort((a, b) => a.baselineRank - b.baselineRank);
+            whatIfChart = new window.Chart(chartCanvas, {
+                type: "bar",
+                data: {
+                    labels: orderedBase.map(s => s.supplierCode),
+                    datasets: [
+                        {
+                            label: "Baseline CC",
+                            data: orderedBase.map(s => s.baselineCloseness),
+                            backgroundColor: "rgba(100, 116, 139, 0.45)",
+                            borderRadius: 5,
+                            maxBarThickness: 22
+                        },
+                        {
+                            label: "Simulated CC",
+                            data: orderedBase.map(s => s.baselineCloseness),
+                            backgroundColor: "rgba(29, 78, 216, 0.85)",
+                            borderRadius: 5,
+                            maxBarThickness: 22
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { position: "top" }
+                    },
+                    scales: {
+                        y: {
+                            min: 0,
+                            max: 1,
+                            title: { display: true, text: "Closeness Coefficient (CC)" }
+                        },
+                        x: {
+                            grid: { display: false }
+                        }
+                    }
+                }
+            });
+        }
+
+        function updateUiFromWeights() {
+            // Sync sliders & percentage readouts
+            let sum = 0;
+            for (let j = 0; j < n; j++) {
+                sum += currentWeights[j];
+                const pct = currentWeights[j] * 100.0;
+                const slider = sliders[j];
+                if (slider) {
+                    slider.value = pct.toFixed(1);
+                    syncSliderCssProps(slider, baselineWeights[j] * 100.0);
+                }
+                const pctEl = document.getElementById("whatIfPct_" + j);
+                if (pctEl) {
+                    pctEl.textContent = pct.toFixed(1) + "%";
+                }
+            }
+
+            if (sumBadge) {
+                sumBadge.textContent = "Sum: " + (sum * 100.0).toFixed(1) + "%";
+            }
+
+            // Compute TOPSIS
+            const simResults = computeTopsis(suppliers, criteria, currentWeights);
+
+            // Live summary announcement
+            if (liveSummary && simResults.length && baselineTop) {
+                const simTop = simResults[0];
+                const rankChanged = simTop.supplierId !== baselineTop.supplierId;
+                liveSummary.className = "whatif-live-summary " + (rankChanged ? "is-shifted" : "is-stable");
+                if (rankChanged) {
+                    liveSummary.textContent =
+                        "⚠ Rank reversal detected: " + simTop.supplierCode + " (" + simTop.supplierName +
+                        ") moves to #1 (CC " + simTop.cc.toFixed(4) + "), overtaking baseline #1 " +
+                        baselineTop.supplierCode + ".";
+                } else {
+                    liveSummary.textContent =
+                        "✓ Rank #1 remains " + simTop.supplierCode + " (" + simTop.supplierName +
+                        ") with simulated CC " + simTop.cc.toFixed(4) + ".";
+                }
+            }
+
+            // Render ranking table safely using DOM nodes
+            if (rankingBody) {
+                rankingBody.replaceChildren();
+                const frag = document.createDocumentFragment();
+                simResults.forEach(function (item) {
+                    const tr = document.createElement("tr");
+                    if (item.rankNo === 1) {
+                        tr.className = "whatif-row-top";
+                    }
+
+                    const th = document.createElement("th");
+                    th.scope = "row";
+                    const codeStrong = document.createElement("strong");
+                    codeStrong.textContent = item.supplierCode;
+                    const nameSpan = document.createElement("span");
+                    nameSpan.className = "table-muted";
+                    nameSpan.textContent = item.supplierName;
+                    th.appendChild(codeStrong);
+                    th.appendChild(document.createTextNode(" "));
+                    th.appendChild(nameSpan);
+
+                    const tdSimRank = document.createElement("td");
+                    const rankStrong = document.createElement("strong");
+                    rankStrong.textContent = "#" + item.rankNo;
+                    tdSimRank.appendChild(rankStrong);
+
+                    const rankDelta = item.baselineRank - item.rankNo; // positive means moved up
+                    const tdDeltaRank = document.createElement("td");
+                    const deltaSpan = document.createElement("span");
+                    if (rankDelta > 0) {
+                        deltaSpan.className = "whatif-delta-pill delta-up";
+                        deltaSpan.textContent = "▲ +" + rankDelta;
+                    } else if (rankDelta < 0) {
+                        deltaSpan.className = "whatif-delta-pill delta-down";
+                        deltaSpan.textContent = "▼ " + rankDelta;
+                    } else {
+                        deltaSpan.className = "whatif-delta-pill delta-same";
+                        deltaSpan.textContent = "= (#" + item.baselineRank + ")";
+                    }
+                    tdDeltaRank.appendChild(deltaSpan);
+
+                    const tdSimCc = document.createElement("td");
+                    tdSimCc.textContent = item.cc.toFixed(6);
+
+                    const tdBaseCc = document.createElement("td");
+                    tdBaseCc.textContent = item.baselineCloseness.toFixed(6);
+
+                    const ccDiff = item.cc - item.baselineCloseness;
+                    const tdDiffCc = document.createElement("td");
+                    tdDiffCc.textContent = (ccDiff >= 0 ? "+" : "") + ccDiff.toFixed(4);
+                    tdDiffCc.className = ccDiff > 0.0001 ? "text-success" : (ccDiff < -0.0001 ? "text-danger" : "table-muted");
+
+                    tr.appendChild(th);
+                    tr.appendChild(tdSimRank);
+                    tr.appendChild(tdDeltaRank);
+                    tr.appendChild(tdSimCc);
+                    tr.appendChild(tdBaseCc);
+                    tr.appendChild(tdDiffCc);
+                    frag.appendChild(tr);
+                });
+                rankingBody.appendChild(frag);
+            }
+
+            // Update chart
+            if (whatIfChart) {
+                const simMap = new Map(simResults.map(r => [r.supplierId, r.cc]));
+                const orderedBase = suppliers.slice().sort((a, b) => a.baselineRank - b.baselineRank);
+                whatIfChart.data.datasets[1].data = orderedBase.map(s => simMap.get(s.supplierId) || 0);
+                whatIfChart.update("none");
+            }
+        }
+
+        function rebalanceWeights(changedIdx, newPctValue) {
+            const clampedW = Math.min(0.99, Math.max(0.001, newPctValue / 100.0));
+            const remainingNew = 1.0 - clampedW;
+
+            let remainingOld = 0;
+            for (let k = 0; k < n; k++) {
+                if (k !== changedIdx) remainingOld += currentWeights[k];
+            }
+
+            const next = new Array(n);
+            next[changedIdx] = clampedW;
+            for (let k = 0; k < n; k++) {
+                if (k === changedIdx) continue;
+                if (remainingOld > 1e-9) {
+                    next[k] = currentWeights[k] * (remainingNew / remainingOld);
+                } else {
+                    next[k] = remainingNew / (n - 1);
+                }
+            }
+
+            currentWeights = next;
+            updateUiFromWeights();
+        }
+
+        sliders.forEach(function (slider) {
+            slider.addEventListener("input", function () {
+                const idx = parseInt(slider.getAttribute("data-criterion-index"), 10);
+                const val = parseFloat(slider.value);
+                if (!Number.isNaN(idx) && Number.isFinite(val)) {
+                    rebalanceWeights(idx, val);
+                }
+            });
+        });
+
+        if (resetBtn) {
+            resetBtn.addEventListener("click", function () {
+                currentWeights = baselineWeights.slice();
+                updateUiFromWeights();
+            });
+        }
+
+        if (equalBtn) {
+            equalBtn.addEventListener("click", function () {
+                currentWeights = new Array(n).fill(1.0 / n);
+                updateUiFromWeights();
+            });
+        }
+
+        updateUiFromWeights();
+    }
+
+    // =========================================================
+    // 4. ROUND-TO-ROUND COMPARISON (DIFF)
+    // =========================================================
+    function initRoundDiff() {
+        const rounds = parseJsonElement("roundDiffDataJson");
+        const selectA = document.getElementById("roundDiffSelectA");
+        const selectB = document.getElementById("roundDiffSelectB");
+        const crSummaryEl = document.getElementById("roundDiffCrSummary");
+        const weightsBody = document.getElementById("roundDiffWeightsBody");
+        const rankingBody = document.getElementById("roundDiffRankingBody");
+
+        if (!rounds || rounds.length < 2 || !selectA || !selectB) return;
+
+        const roundMap = new Map(rounds.map(r => [r.roundKey, r]));
+
+        function renderDiff() {
+            const roundA = roundMap.get(selectA.value);
+            const roundB = roundMap.get(selectB.value);
+            if (!roundA || !roundB) return;
+
+            if (crSummaryEl) {
+                const crA = roundA.ahpCrValue !== null && roundA.ahpCrValue !== undefined
+                    ? Number(roundA.ahpCrValue).toFixed(4) : "—";
+                const crB = roundB.ahpCrValue !== null && roundB.ahpCrValue !== undefined
+                    ? Number(roundB.ahpCrValue).toFixed(4) : "—";
+                let deltaText = "";
+                if (roundA.ahpCrValue != null && roundB.ahpCrValue != null) {
+                    const diff = Number(roundB.ahpCrValue) - Number(roundA.ahpCrValue);
+                    deltaText = " (Δ CR: " + (diff >= 0 ? "+" : "") + diff.toFixed(4) + ")";
+                }
+                crSummaryEl.textContent =
+                    "Comparing Round #" + roundA.roundNumber + " (" + roundA.snapshotType + ", CR = " + crA + ") → " +
+                    "Round #" + roundB.roundNumber + " (" + roundB.snapshotType + ", CR = " + crB + ")" + deltaText;
+            }
+
+            // Weights diff
+            if (weightsBody) {
+                weightsBody.replaceChildren();
+                const mapA = new Map((roundA.weights || []).map(w => [w.criteriaCode || String(w.criteriaId), w]));
+                const mapB = new Map((roundB.weights || []).map(w => [w.criteriaCode || String(w.criteriaId), w]));
+                const keys = Array.from(new Set([...mapA.keys(), ...mapB.keys()])).sort();
+
+                const frag = document.createDocumentFragment();
+                keys.forEach(function (code) {
+                    const wA = mapA.get(code);
+                    const wB = mapB.get(code);
+                    const valA = wA ? Number(wA.weightValue) : null;
+                    const valB = wB ? Number(wB.weightValue) : null;
+
+                    const tr = document.createElement("tr");
+                    const th = document.createElement("th");
+                    th.scope = "row";
+                    const strong = document.createElement("strong");
+                    strong.textContent = code;
+                    const nameSpan = document.createElement("span");
+                    nameSpan.className = "table-muted";
+                    nameSpan.textContent = " " + ((wB && wB.criteriaName) || (wA && wA.criteriaName) || "");
+                    th.appendChild(strong);
+                    th.appendChild(nameSpan);
+
+                    const tdA = document.createElement("td");
+                    tdA.textContent = valA !== null ? (valA * 100).toFixed(2) + "%" : "—";
+
+                    const tdB = document.createElement("td");
+                    tdB.textContent = valB !== null ? (valB * 100).toFixed(2) + "%" : "—";
+
+                    const tdDelta = document.createElement("td");
+                    if (valA !== null && valB !== null) {
+                        const dPct = (valB - valA) * 100;
+                        tdDelta.textContent = (dPct >= 0 ? "+" : "") + dPct.toFixed(2) + " pp";
+                        tdDelta.className = Math.abs(dPct) > 0.01 ? "round-diff-changed" : "table-muted";
+                    } else {
+                        tdDelta.textContent = "—";
+                    }
+
+                    tr.appendChild(th);
+                    tr.appendChild(tdA);
+                    tr.appendChild(tdB);
+                    tr.appendChild(tdDelta);
+                    frag.appendChild(tr);
+                });
+                weightsBody.appendChild(frag);
+            }
+
+            // Ranking diff
+            if (rankingBody) {
+                rankingBody.replaceChildren();
+                const mapA = new Map((roundA.ranking || []).map(r => [r.supplierCode || String(r.supplierId), r]));
+                const mapB = new Map((roundB.ranking || []).map(r => [r.supplierCode || String(r.supplierId), r]));
+                const keys = Array.from(new Set([...mapA.keys(), ...mapB.keys()])).sort(function (a, b) {
+                    const rbA = mapB.get(a);
+                    const rbB = mapB.get(b);
+                    const rA = rbA ? rbA.rankNo : (mapA.get(a) ? mapA.get(a).rankNo : 9999);
+                    const rB = rbB ? rbB.rankNo : (mapA.get(b) ? mapA.get(b).rankNo : 9999);
+                    return rA - rB || a.localeCompare(b);
+                });
+
+                const frag = document.createDocumentFragment();
+                keys.forEach(function (code) {
+                    const rA = mapA.get(code);
+                    const rB = mapB.get(code);
+
+                    const tr = document.createElement("tr");
+                    const th = document.createElement("th");
+                    th.scope = "row";
+                    const strong = document.createElement("strong");
+                    strong.textContent = code;
+                    const nameSpan = document.createElement("span");
+                    nameSpan.className = "table-muted";
+                    nameSpan.textContent = " " + ((rB && rB.supplierName) || (rA && rA.supplierName) || "");
+                    th.appendChild(strong);
+                    th.appendChild(nameSpan);
+
+                    const tdA = document.createElement("td");
+                    tdA.textContent = rA ? ("#" + rA.rankNo + " (" + Number(rA.closenessCoefficient).toFixed(4) + ")") : "—";
+
+                    const tdB = document.createElement("td");
+                    tdB.textContent = rB ? ("#" + rB.rankNo + " (" + Number(rB.closenessCoefficient).toFixed(4) + ")") : "—";
+
+                    const tdRankDelta = document.createElement("td");
+                    if (rA && rB) {
+                        const shift = rA.rankNo - rB.rankNo;
+                        const span = document.createElement("span");
+                        if (shift > 0) {
+                            span.className = "whatif-delta-pill delta-up";
+                            span.textContent = "▲ +" + shift;
+                        } else if (shift < 0) {
+                            span.className = "whatif-delta-pill delta-down";
+                            span.textContent = "▼ " + shift;
+                        } else {
+                            span.className = "whatif-delta-pill delta-same";
+                            span.textContent = "=";
+                        }
+                        tdRankDelta.appendChild(span);
+                    } else {
+                        tdRankDelta.textContent = "—";
+                    }
+
+                    const tdCcDelta = document.createElement("td");
+                    if (rA && rB) {
+                        const ccDiff = Number(rB.closenessCoefficient) - Number(rA.closenessCoefficient);
+                        tdCcDelta.textContent = (ccDiff >= 0 ? "+" : "") + ccDiff.toFixed(4);
+                        tdCcDelta.className = ccDiff > 0.0001 ? "text-success" : (ccDiff < -0.0001 ? "text-danger" : "table-muted");
+                    } else {
+                        tdCcDelta.textContent = "—";
+                    }
+
+                    tr.appendChild(th);
+                    tr.appendChild(tdA);
+                    tr.appendChild(tdB);
+                    tr.appendChild(tdRankDelta);
+                    tr.appendChild(tdCcDelta);
+                    frag.appendChild(tr);
+                });
+                rankingBody.appendChild(frag);
+            }
+        }
+
+        selectA.addEventListener("change", renderDiff);
+        selectB.addEventListener("change", renderDiff);
+        renderDiff();
+    }
+
+    document.addEventListener("DOMContentLoaded", function () {
+        initApprovalForm();
+        initSensitivityChart();
+        initWhatIfSimulator();
+        initRoundDiff();
+    });
+})();

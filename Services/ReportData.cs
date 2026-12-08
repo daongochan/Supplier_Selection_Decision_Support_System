@@ -25,6 +25,14 @@ public class ReportData
     public List<Models.TOPSISMatrixRowViewModel> WeightedMatrix { get; set; } = new();
 
     public Models.SensitivityAnalysisResultViewModel? SensitivityAnalysis { get; set; }
+
+    public string MethodVersion { get; set; } = Models.BatchSnapshotPayload.CurrentMethodVersion;
+
+    public string? SnapshotSha256 { get; set; }
+
+    public int RoundNumber { get; set; } = 1;
+
+    public string? LogoImagePath { get; set; }
 }
 
 

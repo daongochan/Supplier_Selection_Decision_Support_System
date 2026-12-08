@@ -5,6 +5,8 @@ public static class AuditActions
     public const string CreateUser = "Create User";
     public const string UpdateUser = "Update User";
     public const string CreateBatch = "Create Batch";
+    public const string UpdateBatch = "Update Batch";
+    public const string CloneBatch = "Clone Batch";
     public const string StartBatch = "Start Batch";
     public const string CancelBatch = "Cancel Batch";
     public const string SaveEvaluation = "Save Evaluation";
@@ -26,6 +28,8 @@ public static class AuditActions
         CreateUser,
         UpdateUser,
         CreateBatch,
+        UpdateBatch,
+        CloneBatch,
         StartBatch,
         CancelBatch,
         SaveEvaluation,

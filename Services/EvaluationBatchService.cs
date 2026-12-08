@@ -244,119 +244,13 @@ public class EvaluationBatchService
         EvaluationBatchCreateViewModel model,
         int createdBy)
     {
-        var group =
-            await _context.ProductGroups
-                .Include(
-                    x =>
-                        x.Suppliers)
-                .FirstOrDefaultAsync(
-                    x =>
-                        x.GroupId ==
-                        model.GroupId &&
-                        x.Status ==
-                        EntityStatus.Active);
-
-
-        if (group == null)
-        {
-            throw new BusinessRuleException(
-                "Product Group không tồn tại hoặc không hoạt động.");
-        }
-
-
-        var eligibleSupplierIds =
-            group.Suppliers
-                .Where(
-                    x =>
-                        x.Status ==
-                        EntityStatus.Active)
-                .Select(
-                    x =>
-                        x.SupplierId)
-                .ToHashSet();
-
-
-        var selectedSupplierIds =
-            model.SelectedSupplierIds
-                .Distinct()
-                .ToList();
-
-
-        if (selectedSupplierIds.Count < 2)
-        {
-            throw new BusinessRuleException(
-                "Phải chọn ít nhất 2 nhà cung cấp.");
-        }
-
-
-        if (
-            selectedSupplierIds.Any(
-                x =>
-                    !eligibleSupplierIds.Contains(x)))
-        {
-            throw new BusinessRuleException(
-                "Có nhà cung cấp không thuộc Product Group đã chọn.");
-        }
-
-
-        var selectedCriteriaIds =
-            model.SelectedCriteriaIds
-                .Distinct()
-                .ToList();
-
-
-        if (selectedCriteriaIds.Count < 2)
-        {
-            throw new BusinessRuleException(
-                "Phải chọn ít nhất 2 tiêu chí.");
-        }
-
-
-        var activeCriteriaIds =
-            await _context.Criteria
-                .Where(
-                    x =>
-                        x.Status ==
-                        EntityStatus.Active
-                        &&
-                        selectedCriteriaIds.Contains(
-                            x.CriteriaId))
-                .Select(
-                    x =>
-                        x.CriteriaId)
-                .ToListAsync();
-
-
-        if (
-            activeCriteriaIds.Count !=
-            selectedCriteriaIds.Count)
-        {
-            throw new BusinessRuleException(
-                "Danh sách tiêu chí không hợp lệ.");
-        }
-
-
-        if (
-            model.StartDate.HasValue &&
-            model.EndDate.HasValue &&
-            model.EndDate < model.StartDate)
-        {
-            throw new BusinessRuleException(
-                "Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.");
-        }
-
-        var effectiveStartDate =
-            model.StartDate ??
-            DateOnly.FromDateTime(DateTime.Today);
-
-        if (
-            model.EndDate.HasValue &&
-            model.EndDate.Value < effectiveStartDate)
-        {
-            throw new BusinessRuleException(
-                "Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu đánh giá.");
-        }
-
+        var (_, selectedSupplierIds, selectedCriteriaIds) =
+            await ValidateScopeAndDatesAsync(
+                model.GroupId,
+                model.SelectedSupplierIds,
+                model.SelectedCriteriaIds,
+                model.StartDate,
+                model.EndDate);
 
         var strategy = _context.Database.CreateExecutionStrategy();
 
@@ -464,6 +358,426 @@ public class EvaluationBatchService
                 throw;
             }
         });
+    }
+
+
+    // =========================================================
+    // GET FOR EDIT (DRAFT ONLY)
+    // =========================================================
+
+    public async Task<EvaluationBatchEditViewModel?> GetForEditAsync(int batchId)
+    {
+        var batch = await _context.EvaluationBatches
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(x => x.Suppliers)
+            .Include(x => x.Criteria)
+            .FirstOrDefaultAsync(x => x.BatchId == batchId);
+
+        if (batch == null)
+        {
+            return null;
+        }
+
+        return new EvaluationBatchEditViewModel
+        {
+            BatchId = batch.BatchId,
+            RowVersion = BatchConcurrencyHelper.ToBase64(batch.RowVersion),
+            CurrentStatus = batch.Status,
+            BatchCode = batch.BatchCode,
+            BatchName = batch.BatchName,
+            Description = batch.Description,
+            GroupId = batch.GroupId,
+            StartDate = batch.StartDate,
+            EndDate = batch.EndDate,
+            SelectedSupplierIds = batch.Suppliers
+                .Select(s => s.SupplierId)
+                .ToList(),
+            SelectedCriteriaIds = batch.Criteria
+                .Select(c => c.CriteriaId)
+                .ToList()
+        };
+    }
+
+
+    // =========================================================
+    // UPDATE DRAFT BATCH
+    // =========================================================
+
+    public async Task UpdateDraftAsync(EvaluationBatchEditViewModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+
+        var batch = await _context.EvaluationBatches
+            .AsSplitQuery()
+            .Include(x => x.Suppliers)
+            .Include(x => x.Criteria)
+            .FirstOrDefaultAsync(x => x.BatchId == model.BatchId);
+
+        if (batch == null)
+        {
+            throw new BusinessRuleException("Evaluation Batch không tồn tại.");
+        }
+
+        if (!EvaluationBatchStateRules.CanEdit(batch.Status))
+        {
+            throw new BusinessRuleException(
+                $"Only batches in '{BatchStatus.Draft}' status can be edited. Current status is '{batch.Status}'.");
+        }
+
+        BatchConcurrencyHelper.VerifyExpectedRowVersion(batch, model.RowVersion);
+
+        var trimmedCode = (model.BatchCode ?? string.Empty).Trim();
+        var trimmedName = (model.BatchName ?? string.Empty).Trim();
+        var trimmedDescription = string.IsNullOrWhiteSpace(model.Description)
+            ? null
+            : model.Description.Trim();
+
+        if (await BatchCodeExistsAsync(trimmedCode, excludeBatchId: model.BatchId))
+        {
+            throw new BusinessRuleException($"Batch code '{trimmedCode}' already exists.");
+        }
+
+        var (_, selectedSupplierIds, selectedCriteriaIds) =
+            await ValidateScopeAndDatesAsync(
+                model.GroupId,
+                model.SelectedSupplierIds,
+                model.SelectedCriteriaIds,
+                model.StartDate,
+                model.EndDate);
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction =
+                await _context.Database.BeginTransactionAsync();
+
+            try
+            {
+                // Bump and verify RowVersion FIRST (ReloadAsync on SQL Server refreshes tracked scalar properties)
+                await BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync(
+                    _context,
+                    batch,
+                    model.RowVersion);
+
+                batch.BatchCode = trimmedCode;
+                batch.BatchName = trimmedName;
+                batch.Description = trimmedDescription;
+                batch.GroupId = model.GroupId!.Value;
+                batch.StartDate = model.StartDate;
+                batch.EndDate = model.EndDate;
+
+                // Reconcile suppliers collection
+                var selectedSupplierSet = selectedSupplierIds.ToHashSet();
+                foreach (var removed in batch.Suppliers
+                    .Where(s => !selectedSupplierSet.Contains(s.SupplierId))
+                    .ToList())
+                {
+                    batch.Suppliers.Remove(removed);
+                }
+
+                var existingSupplierIds = batch.Suppliers
+                    .Select(s => s.SupplierId)
+                    .ToHashSet();
+
+                var missingSupplierIds = selectedSupplierIds
+                    .Where(id => !existingSupplierIds.Contains(id))
+                    .ToList();
+
+                if (missingSupplierIds.Count > 0)
+                {
+                    var suppliersToAdd = await _context.Suppliers
+                        .Where(s => missingSupplierIds.Contains(s.SupplierId))
+                        .ToListAsync();
+
+                    if (suppliersToAdd.Count != missingSupplierIds.Count)
+                    {
+                        throw new BusinessRuleException("Danh sách nhà cung cấp không hợp lệ.");
+                    }
+
+                    foreach (var supplier in suppliersToAdd)
+                    {
+                        batch.Suppliers.Add(supplier);
+                    }
+                }
+
+                // Reconcile criteria collection
+                var selectedCriteriaSet = selectedCriteriaIds.ToHashSet();
+                foreach (var removed in batch.Criteria
+                    .Where(c => !selectedCriteriaSet.Contains(c.CriteriaId))
+                    .ToList())
+                {
+                    batch.Criteria.Remove(removed);
+                }
+
+                var existingCriteriaIds = batch.Criteria
+                    .Select(c => c.CriteriaId)
+                    .ToHashSet();
+
+                var missingCriteriaIds = selectedCriteriaIds
+                    .Where(id => !existingCriteriaIds.Contains(id))
+                    .ToList();
+
+                if (missingCriteriaIds.Count > 0)
+                {
+                    var criteriaToAdd = await _context.Criteria
+                        .Where(c => missingCriteriaIds.Contains(c.CriteriaId))
+                        .ToListAsync();
+
+                    if (criteriaToAdd.Count != missingCriteriaIds.Count)
+                    {
+                        throw new BusinessRuleException("Danh sách tiêu chí không hợp lệ.");
+                    }
+
+                    foreach (var criterion in criteriaToAdd)
+                    {
+                        batch.Criteria.Add(criterion);
+                    }
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                _logger.LogInformation(
+                    "Cập nhật đợt đánh giá Draft thành công: ID {BatchId}, Mã {BatchCode}.",
+                    batch.BatchId,
+                    batch.BatchCode);
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                await transaction.RollbackAsync();
+                _logger.LogWarning(ex, "Xung đột đồng thời khi cập nhật đợt đánh giá {BatchId}.", model.BatchId);
+                throw new BusinessRuleException(BatchConcurrencyHelper.ConcurrencyConflictMessage);
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        });
+    }
+
+
+    // =========================================================
+    // BUILD CLONE VIEW MODEL
+    // =========================================================
+
+    public async Task<EvaluationBatchCreateViewModel?> BuildCloneViewModelAsync(int sourceBatchId)
+    {
+        var source = await _context.EvaluationBatches
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(x => x.Group)
+            .Include(x => x.Suppliers)
+            .Include(x => x.Criteria)
+            .FirstOrDefaultAsync(x => x.BatchId == sourceBatchId);
+
+        if (source == null)
+        {
+            return null;
+        }
+
+        var notices = new List<string>();
+        int? clonedGroupId = null;
+        var clonedSupplierIds = new List<int>();
+
+        if (source.Group != null &&
+            string.Equals(source.Group.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            clonedGroupId = source.GroupId;
+
+            var activeGroupSupplierIds = (await GetSuppliersByGroupAsync(source.GroupId))
+                .Select(s => s.SupplierId)
+                .ToHashSet();
+
+            clonedSupplierIds = source.Suppliers
+                .Where(s => activeGroupSupplierIds.Contains(s.SupplierId))
+                .Select(s => s.SupplierId)
+                .Distinct()
+                .ToList();
+
+            var skippedSuppliers = source.Suppliers.Count - clonedSupplierIds.Count;
+            if (skippedSuppliers > 0)
+            {
+                notices.Add($"{skippedSuppliers} inactive or unlinked supplier(s) from '{source.BatchCode}' were excluded.");
+            }
+        }
+        else
+        {
+            notices.Add($"Product group of '{source.BatchCode}' is no longer active. Please select an active product group and suppliers.");
+        }
+
+        var sourceCriteriaIds = source.Criteria
+            .Select(c => c.CriteriaId)
+            .Distinct()
+            .ToList();
+
+        var activeCriteriaIds = (await _context.Criteria
+                .AsNoTracking()
+                .Where(c => c.Status == EntityStatus.Active && sourceCriteriaIds.Contains(c.CriteriaId))
+                .Select(c => c.CriteriaId)
+                .ToListAsync())
+            .ToHashSet();
+
+        var clonedCriteriaIds = sourceCriteriaIds
+            .Where(id => activeCriteriaIds.Contains(id))
+            .ToList();
+
+        var skippedCriteria = sourceCriteriaIds.Count - clonedCriteriaIds.Count;
+        if (skippedCriteria > 0)
+        {
+            notices.Add($"{skippedCriteria} inactive criterion(ia) from '{source.BatchCode}' were excluded.");
+        }
+
+        var clonedCode = await GenerateCloneBatchCodeAsync(source.BatchCode);
+
+        const string copySuffix = " (Copy)";
+        var baseName = (source.BatchName ?? string.Empty).Trim();
+        var maxNameBaseLen = 200 - copySuffix.Length;
+        var clonedName = (baseName.Length > maxNameBaseLen ? baseName[..maxNameBaseLen] : baseName) + copySuffix;
+
+        return new EvaluationBatchCreateViewModel
+        {
+            BatchCode = clonedCode,
+            BatchName = clonedName,
+            Description = source.Description,
+            GroupId = clonedGroupId,
+            StartDate = DateOnly.FromDateTime(DateTime.Today),
+            EndDate = null,
+            SelectedSupplierIds = clonedSupplierIds,
+            SelectedCriteriaIds = clonedCriteriaIds,
+            ClonedFromBatchId = source.BatchId,
+            ClonedFromBatchCode = source.BatchCode,
+            CloneNotice = notices.Count > 0 ? string.Join(" ", notices) : null
+        };
+    }
+
+
+    private async Task<string> GenerateCloneBatchCodeAsync(string sourceBatchCode)
+    {
+        var raw = (sourceBatchCode ?? "BAT").Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            raw = "BAT";
+        }
+
+        const string copySuffix = "-COPY";
+        var copyPrefixLen = Math.Max(1, 20 - copySuffix.Length);
+        var copyPrefix = raw.Length > copyPrefixLen ? raw[..copyPrefixLen] : raw;
+        var copyCandidate = $"{copyPrefix}{copySuffix}";
+
+        if (!await BatchCodeExistsAsync(copyCandidate))
+        {
+            return copyCandidate;
+        }
+
+        for (var i = 2; i <= 999; i++)
+        {
+            var suffix = $"-C{i}";
+            var prefixLen = Math.Max(1, 20 - suffix.Length);
+            var prefix = raw.Length > prefixLen ? raw[..prefixLen] : raw;
+            var candidate = $"{prefix}{suffix}";
+            if (!await BatchCodeExistsAsync(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return $"CPY-{Guid.NewGuid().ToString("N")[..12].ToUpperInvariant()}";
+    }
+
+
+    private async Task<(ProductGroup Group, List<int> SelectedSupplierIds, List<int> SelectedCriteriaIds)>
+        ValidateScopeAndDatesAsync(
+            int? groupId,
+            IEnumerable<int>? supplierIds,
+            IEnumerable<int>? criteriaIds,
+            DateOnly? startDate,
+            DateOnly? endDate)
+    {
+        var group =
+            await _context.ProductGroups
+                .AsNoTracking()
+                .Include(x => x.Suppliers)
+                .FirstOrDefaultAsync(
+                    x =>
+                        x.GroupId == groupId &&
+                        x.Status == EntityStatus.Active);
+
+        if (group == null)
+        {
+            throw new BusinessRuleException(
+                "Product Group không tồn tại hoặc không hoạt động.");
+        }
+
+        var eligibleSupplierIds =
+            group.Suppliers
+                .Where(x => x.Status == EntityStatus.Active)
+                .Select(x => x.SupplierId)
+                .ToHashSet();
+
+        var selectedSupplierIds =
+            (supplierIds ?? Enumerable.Empty<int>())
+                .Distinct()
+                .ToList();
+
+        if (selectedSupplierIds.Count < 2)
+        {
+            throw new BusinessRuleException(
+                "Phải chọn ít nhất 2 nhà cung cấp.");
+        }
+
+        if (selectedSupplierIds.Any(x => !eligibleSupplierIds.Contains(x)))
+        {
+            throw new BusinessRuleException(
+                "Có nhà cung cấp không thuộc Product Group đã chọn.");
+        }
+
+        var selectedCriteriaIds =
+            (criteriaIds ?? Enumerable.Empty<int>())
+                .Distinct()
+                .ToList();
+
+        if (selectedCriteriaIds.Count < 2)
+        {
+            throw new BusinessRuleException(
+                "Phải chọn ít nhất 2 tiêu chí.");
+        }
+
+        var activeCriteriaIds =
+            await _context.Criteria
+                .AsNoTracking()
+                .Where(
+                    x =>
+                        x.Status == EntityStatus.Active &&
+                        selectedCriteriaIds.Contains(x.CriteriaId))
+                .Select(x => x.CriteriaId)
+                .ToListAsync();
+
+        if (activeCriteriaIds.Count != selectedCriteriaIds.Count)
+        {
+            throw new BusinessRuleException(
+                "Danh sách tiêu chí không hợp lệ.");
+        }
+
+        if (startDate.HasValue && endDate.HasValue && endDate < startDate)
+        {
+            throw new BusinessRuleException(
+                "Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.");
+        }
+
+        var effectiveStartDate =
+            startDate ??
+            DateOnly.FromDateTime(DateTime.Today);
+
+        if (endDate.HasValue && endDate.Value < effectiveStartDate)
+        {
+            throw new BusinessRuleException(
+                "Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu đánh giá.");
+        }
+
+        return (group, selectedSupplierIds, selectedCriteriaIds);
     }
 
 

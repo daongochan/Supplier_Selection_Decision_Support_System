@@ -31,4 +31,10 @@ public class EvaluationBatchCreateViewModel
     public List<int> SelectedSupplierIds { get; set; } = new();
 
     public List<int> SelectedCriteriaIds { get; set; } = new();
+
+    public int? ClonedFromBatchId { get; set; }
+
+    public string? ClonedFromBatchCode { get; set; }
+
+    public string? CloneNotice { get; set; }
 }

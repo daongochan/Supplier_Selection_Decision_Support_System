@@ -68,6 +68,45 @@ public class AHPController : Controller
 
 
     // =========================================================
+    // GET TEMPLATE COMPARISONS (JSON)
+    // /EvaluationBatch/{batchId}/AHP/Template/{sourceBatchId}
+    // =========================================================
+
+    [HttpGet]
+    [Route("EvaluationBatch/{batchId:int}/AHP/Template/{sourceBatchId:int}")]
+    public async Task<IActionResult> Template(
+        int batchId,
+        int sourceBatchId)
+    {
+        if (batchId <= 0 || sourceBatchId <= 0)
+        {
+            return BadRequest(new { message = "Invalid batch identifier." });
+        }
+
+        try
+        {
+            var result = await _ahpService.GetTemplateComparisonsAsync(batchId, sourceBatchId);
+            return Json(new
+            {
+                sourceBatchCode = result.SourceBatchCode,
+                appliedCount = result.AppliedCount,
+                totalPairCount = result.TotalPairCount,
+                pairs = result.Pairs
+            });
+        }
+        catch (BusinessRuleException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error loading AHP template {SourceBatchId} for batch {BatchId}.", sourceBatchId, batchId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Unable to load AHP template." });
+        }
+    }
+
+
+    // =========================================================
     // SAVE PAIRWISE COMPARISON
     // /EvaluationBatch/{batchId}/AHP/Save
     // =========================================================

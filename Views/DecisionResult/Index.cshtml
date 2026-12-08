@@ -359,7 +359,16 @@ else
          ===================================================== -->
     @if (Model.SensitivityAnalysis != null && Model.SensitivityAnalysis.Scenarios.Any())
     {
-        <div class="table-card decision-ranking-card">
+        var sensitivityChartJson = System.Text.Json.JsonSerializer.Serialize(
+            new
+            {
+                labels = Model.SensitivityAnalysis.Scenarios.Select(s => s.CriteriaCode).ToList(),
+                names = Model.SensitivityAnalysis.Scenarios.Select(s => s.CriteriaName).ToList(),
+                stableCounts = Model.SensitivityAnalysis.Scenarios.Select(s => s.Runs.Count(r => r.IsStable)).ToList(),
+                totalCounts = Model.SensitivityAnalysis.Scenarios.Select(s => s.Runs.Count).ToList()
+            });
+
+        <div class="table-card decision-ranking-card" id="sensitivity-analysis">
             <div class="decision-card-header decision-card-header-flex">
                 <div>
                     <div class="page-eyebrow">
@@ -385,6 +394,203 @@ else
                             ⚠️ Robustness: @Model.SensitivityAnalysis.RobustnessPercentage%
                         </span>
                     }
+                </div>
+            </div>
+
+            <div class="decision-sensitivity-chart-wrap">
+                <div class="decision-chart-header">
+                    <strong>Criterion Stability Across Perturbation Scenarios</strong>
+                    <span>Number of scenarios (out of 4) where Rank #1 remains @Model.SensitivityAnalysis.BaseTopSupplierCode</span>
+                </div>
+                <div class="decision-chart-box">
+                    <canvas id="sensitivityChartCanvas"
+                            role="img"
+                            aria-label="Criterion stability chart showing how many perturbation scenarios retain Rank #1 supplier"></canvas>
+                </div>
+                <script type="application/json" id="sensitivityChartData">@Html.Raw(sensitivityChartJson)</script>
+            </div>
+
+            <div tabindex="0"
+                 role="region"
+                 aria-labelledby="sensitivity-table-caption"
+                 class="decision-table-region decision-sensitivity-table-region">
+                <table class="data-table decision-responsive-table decision-sensitivity-table">
+                    <caption id="sensitivity-table-caption" class="sr-only">
+                        Sensitivity scenarios showing top supplier and stability under -20%, -10%, +10%, and +20% weight perturbations
+                    </caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Criterion</th>
+                            <th scope="col">Base Weight</th>
+                            <th scope="col">-20% Weight</th>
+                            <th scope="col">-10% Weight</th>
+                            <th scope="col">+10% Weight</th>
+                            <th scope="col">+20% Weight</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var scenario in Model.SensitivityAnalysis.Scenarios)
+                        {
+                            <tr>
+                                <th scope="row">
+                                    <strong>@scenario.CriteriaCode</strong>
+                                    <span class="table-muted">@scenario.CriteriaName</span>
+                                </th>
+                                <td>
+                                    <strong>@((scenario.BaseWeight * 100m).ToString("0.00"))%</strong>
+                                </td>
+                                @foreach (var delta in new[] { -20, -10, 10, 20 })
+                                {
+                                    var run = scenario.Runs.FirstOrDefault(r => r.DeltaPercent == delta);
+                                    <td>
+                                        @if (run != null)
+                                        {
+                                            <div class="sensitivity-cell @(run.IsStable ? "is-stable" : "is-shifted")">
+                                                <div class="sensitivity-cell-top">
+                                                    <strong>@run.TopSupplierCode</strong>
+                                                    <span class="sensitivity-pill @(run.IsStable ? "pill-stable" : "pill-shifted")">
+                                                        @(run.IsStable ? "Stable" : "Shifted")
+                                                    </span>
+                                                </div>
+                                                <small>
+                                                    w=@((run.NewWeight * 100m).ToString("0.0"))% · CC @run.TopSupplierCloseness.ToString("0.0000")
+                                                </small>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <span class="table-muted">—</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+
+    <!-- =====================================================
+         INTERACTIVE WHAT-IF WEIGHT SIMULATOR
+         ===================================================== -->
+    @if (Model.WhatIfData != null && Model.WhatIfData.Criteria.Count >= 2 && Model.WhatIfData.Suppliers.Count >= 2)
+    {
+        var whatIfJson = System.Text.Json.JsonSerializer.Serialize(
+            Model.WhatIfData,
+            new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+            });
+
+        <div class="table-card decision-ranking-card" id="whatIfSimulatorCard">
+            <div class="decision-card-header decision-card-header-flex">
+                <div>
+                    <div class="page-eyebrow">
+                        SIMULATION SANDBOX · WHAT-IF ANALYSIS
+                    </div>
+                    <h2 class="section-title">
+                        Interactive weight simulator
+                    </h2>
+                </div>
+
+                <div class="whatif-toolbar-actions">
+                    <button type="button" id="whatIfResetBtn" class="btn-outline">
+                        <i class="bi bi-arrow-counterclockwise"></i>
+                        <span>Reset to AHP Baseline</span>
+                    </button>
+                    <button type="button" id="whatIfEqualBtn" class="btn-outline">
+                        <i class="bi bi-sliders"></i>
+                        <span>Equal Weights</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="decision-sandbox-notice">
+                <i class="bi bi-info-circle-fill"></i>
+                <span>
+                    <strong>Simulation sandbox:</strong> Adjusting sliders previews TOPSIS ranking in real time without modifying saved AHP weights or official approval records.
+                </span>
+            </div>
+
+            <script type="application/json" id="whatIfDataJson">@Html.Raw(whatIfJson)</script>
+
+            <div class="whatif-grid">
+                <div class="whatif-sliders-panel">
+                    <div class="whatif-panel-title">
+                        <strong>Adjust Criteria Weights</strong>
+                        <span id="whatIfWeightSumBadge" class="whatif-sum-badge">Sum: 100.0%</span>
+                    </div>
+
+                    <div class="whatif-sliders-list" id="whatIfSlidersList">
+                        @for (var idx = 0; idx < Model.WhatIfData.Criteria.Count; idx++)
+                        {
+                            var crit = Model.WhatIfData.Criteria[idx];
+                            var pct = Math.Clamp(Math.Round(crit.BaseWeight * 100.0, 1), 0.1, 99.0);
+                            var sliderId = $"whatIfSlider_{crit.CriteriaId}";
+
+                            <div class="whatif-slider-item" data-criterion-index="@idx">
+                                <div class="whatif-slider-label-row">
+                                    <label for="@sliderId" class="whatif-slider-label">
+                                        <strong>@crit.CriteriaCode</strong>
+                                        <span>@crit.CriteriaName</span>
+                                        <span class="whatif-type-tag whatif-type-@crit.CriteriaType.ToLowerInvariant()">@crit.CriteriaType</span>
+                                    </label>
+                                    <div class="whatif-slider-readout">
+                                        <strong class="whatif-pct-value" id="whatIfPct_@idx">@pct.ToString("0.0")%</strong>
+                                        <small>AHP: @((crit.BaseWeight * 100.0).ToString("0.0"))%</small>
+                                    </div>
+                                </div>
+                                <input type="range"
+                                       id="@sliderId"
+                                       class="dss-range-slider whatif-slider"
+                                       min="0.1"
+                                       max="99"
+                                       step="0.1"
+                                       value="@pct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)"
+                                       data-criterion-index="@idx"
+                                       aria-valuetext="@($"{pct:0.0}% (baseline {crit.BaseWeight * 100.0:0.0}%)")" />
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="whatif-results-panel">
+                    <div id="whatIfLiveSummary"
+                         class="whatif-live-summary"
+                         role="status"
+                         aria-live="polite">
+                        Baseline weights active. Drag any criterion slider to simulate ranking impact.
+                    </div>
+
+                    <div class="decision-chart-box whatif-chart-box">
+                        <canvas id="whatIfChartCanvas"
+                                role="img"
+                                aria-label="Comparison chart of baseline versus simulated TOPSIS Closeness Coefficient"></canvas>
+                    </div>
+
+                    <div tabindex="0"
+                         role="region"
+                         aria-labelledby="whatif-table-caption"
+                         class="decision-table-region">
+                        <table class="data-table decision-responsive-table decision-whatif-table" id="whatIfRankingTable">
+                            <caption id="whatif-table-caption" class="sr-only">
+                                Simulated TOPSIS ranking compared against baseline ranking
+                            </caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Supplier</th>
+                                    <th scope="col">Sim. Rank</th>
+                                    <th scope="col">vs Baseline</th>
+                                    <th scope="col">Sim. CC</th>
+                                    <th scope="col">Base CC</th>
+                                    <th scope="col">Δ CC</th>
+                                </tr>
+                            </thead>
+                            <tbody id="whatIfRankingBody">
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         </div>
@@ -924,86 +1130,116 @@ else
     </div>
 }
 
+<!-- =========================================================
+     ROUND-TO-ROUND COMPARISON (DIFF)
+     ========================================================= -->
+@if (Model.ComparableRounds.Count >= 2)
+{
+    var roundsJson = System.Text.Json.JsonSerializer.Serialize(
+        Model.ComparableRounds,
+        new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+        });
+
+    var defaultRoundAIndex = Model.ComparableRounds.Count - 2;
+    var defaultRoundBIndex = Model.ComparableRounds.Count - 1;
+
+    <div class="table-card decision-ranking-card" id="roundDiffCard">
+        <div class="decision-card-header decision-card-header-flex">
+            <div>
+                <div class="page-eyebrow">
+                    HISTORICAL DIFF · ROUND COMPARISON
+                </div>
+                <h2 class="section-title">
+                    Compare evaluation rounds
+                </h2>
+            </div>
+
+            <div class="round-diff-selectors">
+                <div class="round-diff-select-group">
+                    <label for="roundDiffSelectA">Baseline Round (A)</label>
+                    <select id="roundDiffSelectA" class="form-control">
+                        @for (var i = 0; i < Model.ComparableRounds.Count; i++)
+                        {
+                            var r = Model.ComparableRounds[i];
+                            <option value="@r.RoundKey" selected="@(i == defaultRoundAIndex)">@r.Label</option>
+                        }
+                    </select>
+                </div>
+                <div class="round-diff-select-group">
+                    <label for="roundDiffSelectB">Target Round (B)</label>
+                    <select id="roundDiffSelectB" class="form-control">
+                        @for (var i = 0; i < Model.ComparableRounds.Count; i++)
+                        {
+                            var r = Model.ComparableRounds[i];
+                            <option value="@r.RoundKey" selected="@(i == defaultRoundBIndex)">@r.Label</option>
+                        }
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <script type="application/json" id="roundDiffDataJson">@Html.Raw(roundsJson)</script>
+
+        <div id="roundDiffCrSummary" class="round-diff-summary" role="status" aria-live="polite"></div>
+
+        <div class="round-diff-grid">
+            <div>
+                <h3 class="round-diff-subtitle">AHP Criteria Weight Changes</h3>
+                <div tabindex="0"
+                     role="region"
+                     aria-labelledby="round-diff-weights-caption"
+                     class="decision-table-region">
+                    <table class="data-table decision-responsive-table decision-round-weights-table">
+                        <caption id="round-diff-weights-caption" class="sr-only">
+                            Comparison of AHP criteria weights between Round A and Round B
+                        </caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Criterion</th>
+                                <th scope="col">Round A Weight</th>
+                                <th scope="col">Round B Weight</th>
+                                <th scope="col">Δ Weight</th>
+                            </tr>
+                        </thead>
+                        <tbody id="roundDiffWeightsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div>
+                <h3 class="round-diff-subtitle">Supplier Ranking &amp; CC Changes</h3>
+                <div tabindex="0"
+                     role="region"
+                     aria-labelledby="round-diff-ranking-caption"
+                     class="decision-table-region">
+                    <table class="data-table decision-responsive-table decision-round-ranking-table">
+                        <caption id="round-diff-ranking-caption" class="sr-only">
+                            Comparison of supplier TOPSIS rankings and closeness coefficients between Round A and Round B
+                        </caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Supplier</th>
+                                <th scope="col">Round A</th>
+                                <th scope="col">Round B</th>
+                                <th scope="col">Rank Δ</th>
+                                <th scope="col">CC Δ</th>
+                            </tr>
+                        </thead>
+                        <tbody id="roundDiffRankingBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 @section Styles {
     <link rel="stylesheet" href="~/css/pages/decision-result.css" asp-append-version="true" />
 }
 
 @section Scripts {
-    <script>
-        document.addEventListener('DOMContentLoaded', function () {
-            var radios = document.querySelectorAll('input[name="supplierId"]');
-            var notesBadge = document.getElementById('rankWarningBadge');
-            var notesInput = document.getElementById('approvalNotesInput');
-            var form = document.getElementById('approvalForm');
-            var rejectForm = document.getElementById('rejectForm');
-            var reevaluateForm = document.getElementById('reevaluateForm');
-            var rejectNotesHidden = document.getElementById('rejectNotesHidden');
-            var reevaluateNotesHidden = document.getElementById('reevaluateNotesHidden');
-
-            function syncSecondaryNotes() {
-                var val = notesInput ? notesInput.value : '';
-                if (rejectNotesHidden) rejectNotesHidden.value = val;
-                if (reevaluateNotesHidden) reevaluateNotesHidden.value = val;
-            }
-
-            if (notesInput) {
-                notesInput.addEventListener('input', syncSecondaryNotes);
-            }
-            if (rejectForm) {
-                rejectForm.addEventListener('submit', syncSecondaryNotes);
-            }
-            if (reevaluateForm) {
-                reevaluateForm.addEventListener('submit', syncSecondaryNotes);
-            }
-
-            function updateNotesRequirement() {
-                var selectedRadio = document.querySelector('input[name="supplierId"]:checked');
-                if (!selectedRadio) return;
-                var label = selectedRadio.closest('.decision-supplier-option');
-                var isRank1 = label && label.querySelector('.decision-supplier-rank') && label.querySelector('.decision-supplier-rank').textContent.includes('#1');
-                if (isRank1) {
-                    if (notesBadge) notesBadge.style.display = 'none';
-                    if (notesInput) {
-                        notesInput.removeAttribute('required');
-                        notesInput.setCustomValidity('');
-                    }
-                } else {
-                    if (notesBadge) notesBadge.style.display = 'inline-flex';
-                    if (notesInput) {
-                        notesInput.setAttribute('required', 'required');
-                        if (!notesInput.value.trim()) {
-                            notesInput.setCustomValidity('Justification is required when selecting a non-Rank-1 supplier.');
-                        } else {
-                            notesInput.setCustomValidity('');
-                        }
-                    }
-                }
-            }
-
-            radios.forEach(function (r) {
-                r.addEventListener('change', updateNotesRequirement);
-            });
-            if (notesInput) {
-                notesInput.addEventListener('input', updateNotesRequirement);
-            }
-            updateNotesRequirement();
-
-            if (form) {
-                form.addEventListener('submit', function (e) {
-                    updateNotesRequirement();
-                    var selectedRadio = document.querySelector('input[name="supplierId"]:checked');
-                    if (!selectedRadio) return;
-                    var label = selectedRadio.closest('.decision-supplier-option');
-                    var isRank1 = label && label.querySelector('.decision-supplier-rank') && label.querySelector('.decision-supplier-rank').textContent.includes('#1');
-                    if (!isRank1 && (!notesInput || !notesInput.value.trim())) {
-                        e.preventDefault();
-                        if (notesInput) {
-                            notesInput.reportValidity();
-                            notesInput.focus();
-                        }
-                    }
-                });
-            }
-        });
-    </script>
+    <script src="~/lib/chartjs/chart.umd.min.js" asp-append-version="true"></script>
+    <script src="~/js/pages/decision-result.js" asp-append-version="true"></script>
 }

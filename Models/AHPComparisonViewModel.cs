@@ -17,5 +17,7 @@ public class AHPComparisonViewModel
     public Dictionary<string, decimal> Values { get; set; } = new();
 
     public AHPResultViewModel? Result { get; set; }
+
+    public List<AHPTemplateBatchOptionViewModel> TemplateBatches { get; set; } = new();
 }
 

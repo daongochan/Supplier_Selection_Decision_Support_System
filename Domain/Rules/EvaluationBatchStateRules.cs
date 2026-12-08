@@ -21,6 +21,26 @@ public static class EvaluationBatchStateRules
     }
 
     /// <summary>
+    /// Kiểm tra đợt đánh giá có thể chỉnh sửa cấu hình hay không (chỉ ở trạng thái Draft).
+    /// </summary>
+    public static bool CanEdit(string? currentStatus)
+    {
+        return IsStatus(currentStatus, BatchStatus.Draft);
+    }
+
+    /// <summary>
+    /// Đảm bảo đợt đánh giá có thể chỉnh sửa, ném ngoại lệ nếu không ở trạng thái Draft.
+    /// </summary>
+    public static void EnsureCanEdit(string? currentStatus, string? batchCode = null)
+    {
+        if (!CanEdit(currentStatus))
+        {
+            throw new InvalidOperationException(
+                $"Only evaluation batches in '{BatchStatus.Draft}' status can be edited. Batch {(batchCode != null ? $"'{batchCode}' " : "")}is currently '{currentStatus}'.");
+        }
+    }
+
+    /// <summary>
     /// Kiểm tra đợt đánh giá có thể chuyển từ Draft sang Evaluating hay không.
     /// </summary>
     public static bool CanStart(string? currentStatus, int supplierCount, int criteriaCount)
