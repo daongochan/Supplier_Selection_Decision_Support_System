@@ -4,6 +4,30 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
+## [1.8.0] - 2026-12-09
+
+### Phase 3 — Multi-Provider AI Copilot, RFQ Document Extraction, AHP Elicitation Coach & Statistical Risk Scoring
+
+- **Multi-Provider AI Copilot Core & Zero-Schema-Change Auditability (`20` tables, `8` triggers, `2` views, `23` indexes):**
+  - Xây dựng kiến trúc transport thống nhất `IAiCopilotTransport` & `MultiProviderAiTransport` hỗ trợ 3 chế độ qua cấu hình `"AiCopilot"`: **Google Gemini Interactions v1 API** (`store: false`, tự động chuẩn hóa model cũ sang `gemini-4-hydrogen`, hỗ trợ đính kèm tài liệu nhị phân), **OpenAI-Compatible / Local Ollama** (`/v1/chat/completions`), và **Built-in Analytical Copilot (Offline)** dự phòng tự động khi mất mạng hoặc lỗi API.
+  - Bổ sung 4 hằng số kiểm toán trong `AuditActions` & `AuditLogService.Actions` (`GenerateAiDecisionBrief`, `GenerateAiOverrideDraft`, `ExtractAiRfqScores`, `SuggestAiAhpMatrix`) tuân thủ giới hạn `NVARCHAR(50)` mà không làm thay đổi schema SQL Server.
+- **Pillar 1 — AI Executive Decision Brief, Override Draft Copilot & PDF Synthesis:**
+  - Hiện thực hóa `AiCopilotService.GenerateDecisionBriefAsync` & `GenerateOverrideDraftAsync` kết hợp các endpoint `POST /DecisionResult/GenerateAiBrief` và `POST /DecisionResult/GenerateOverrideDraft` trên `DecisionResultController`, ép ràng buộc tóm tắt giải trình ghi đè $\le 500$ ký tự.
+  - Tự động tích hợp tóm tắt điều hành `ExecutiveBrief` vào Section 2 của báo cáo PDF xuất qua `QuestPdfReportExporter`.
+- **Pillar 2 — AI RFQ Document-to-Score Extraction Copilot (Human-in-the-Loop):**
+  - Bổ sung `RfqDocumentParser` hỗ trợ trích xuất văn bản an toàn từ `.pdf` (stream `FlateDecode` và text không nén), `.xlsx` (ClosedXML), `.docx` (`XmlReader` với `DtdProcessing.Prohibit`), `.csv`/`.tsv`/`.txt`/`.md` (giới hạn 10 MB/tệp, tối đa 10 tệp).
+  - Thêm route `POST /Evaluation/AiExtractRfq` và modal kiểm duyệt đề xuất điểm trên `/Evaluation`: chỉ điền vào ô biểu mẫu để người dùng rà soát, **tuyệt đối không tự lưu** vào bảng `EvaluationScores`.
+- **Pillar 3 — AI AHP Priority Elicitation & Transitivity Cycle Coach:**
+  - Bổ sung `POST /EvaluationBatch/{batchId}/AHP/AiSuggest`, trình chiếu trọng số ưu tiên (hỗ trợ cả tiếng Anh và tiếng Việt) thành ma trận Saaty đối xứng nghịch đảo bảo đảm $CR \le 0.10$, và bộ phát hiện chu trình bắc cầu `AHPCalculationService.DetectTransitivityCycles` hiển thị trên màn hình `/AHP`.
+- **Pillar 4 — Statistical Evaluator Bias Diagnostics & Predictive Supplier Risk Classifier:**
+  - Nâng cấp `GroupAHPService` tính chỉ số phân kỳ logarit từng chuyên gia $D_k$, tỷ lệ phán đoán cực đoan ($\ge 7$ hoặc $\le 1/7$), và cờ cảnh báo `Aligned` / `Moderate Divergence` / `High Divergence` trong bảng đánh giá viên.
+  - Xây dựng `SupplierRiskScoringService` tính hồi quy tuyến tính OLS (dự báo $CC_{t+1}$, độ dốc $\beta_1$, độ lệch chuẩn $\sigma$) cùng mô hình rủi ro 4 thành phần (`0..100`) hiển thị trên `/Supplier/Details/{id}`.
+- **Verification & Automated Tests:**
+  - Mở rộng `tools/verify/verify_mcdm.py` và `McdmBenchmarkParityTests` (`phase3_ml_diagnostics`) kiểm chứng parity C# $\leftrightarrow$ Python cho $D_k$, OLS slope/forecast và Risk Score.
+  - Bổ sung 4 bộ test mới: `AiCopilotMultiProviderTests`, `RfqDocumentExtractionTests`, `AhpElicitationAndBiasDetectionTests`, và `SupplierRiskScoringTests`.
+
+---
+
 ## [1.7.0] - 2026-12-08
 
 ### Phase 2 — Multi-Expert Group AHP, Excel Evaluation Import, Cross-Method MCDM & Supplier Scorecard

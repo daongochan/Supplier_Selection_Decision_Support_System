@@ -174,6 +174,20 @@ public static class QuestPdfReportExporter
                                 dec.Item().Text("No final approval has been recorded for this batch.")
                                     .FontColor(SlateMuted);
                             }
+
+                            if (data.ExecutiveBrief != null)
+                            {
+                                dec.Item().PaddingTop(6).BorderTop(0.5f).BorderColor(BorderSlate).PaddingTop(5).Column(briefCol =>
+                                {
+                                    briefCol.Spacing(2);
+                                    briefCol.Item().Text($"Executive Analytical Synthesis: {data.ExecutiveBrief.ExecutiveHeadline}")
+                                        .FontSize(8.5f).Bold().FontColor(NavyMid);
+                                    briefCol.Item().Text(data.ExecutiveBrief.ExecutiveSummary)
+                                        .FontSize(8f).FontColor("#1E293B");
+                                    briefCol.Item().Text(data.ExecutiveBrief.RobustnessVerdict)
+                                        .FontSize(7.5f).FontColor(SlateMuted);
+                                });
+                            }
                         });
 
                     // =====================================================

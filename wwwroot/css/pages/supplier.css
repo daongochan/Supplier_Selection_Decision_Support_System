@@ -980,3 +980,180 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* =========================================================
+   7. PREDICTIVE SUPPLIER RISK & STABILITY PANEL
+   ========================================================= */
+
+.scorecard-risk-panel {
+    margin-bottom: 24px;
+}
+
+.scorecard-risk-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.scorecard-risk-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.scorecard-risk-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.scorecard-risk-badge.is-low {
+    background: var(--sage-soft);
+    color: var(--sage-dark);
+}
+
+.scorecard-risk-badge.is-moderate {
+    background: rgba(217, 119, 6, 0.14);
+    color: #b45309;
+}
+
+.scorecard-risk-badge.is-high {
+    background: rgba(184, 80, 66, 0.14);
+    color: var(--terracotta);
+}
+
+.scorecard-risk-badge.is-unrated {
+    background: var(--canvas-soft);
+    color: var(--muted);
+}
+
+.scorecard-risk-score-text {
+    font-family: var(--font-serif);
+    font-size: 18px;
+    color: var(--ink);
+}
+
+.scorecard-risk-meter-row {
+    margin: 12px 0 16px;
+}
+
+.scorecard-risk-meter {
+    width: 100%;
+    height: 10px;
+    appearance: none;
+    border: none;
+    border-radius: 999px;
+    background: var(--canvas-soft);
+    overflow: hidden;
+}
+
+.scorecard-risk-meter::-webkit-progress-bar {
+    background: var(--canvas-soft);
+    border-radius: 999px;
+}
+
+.scorecard-risk-meter::-webkit-progress-value {
+    background: var(--sage-dark);
+    border-radius: 999px;
+}
+
+.scorecard-risk-meter::-moz-progress-bar {
+    background: var(--sage-dark);
+    border-radius: 999px;
+}
+
+.scorecard-risk-meter.is-moderate::-webkit-progress-value {
+    background: #d97706;
+}
+
+.scorecard-risk-meter.is-moderate::-moz-progress-bar {
+    background: #d97706;
+}
+
+.scorecard-risk-meter.is-high::-webkit-progress-value {
+    background: var(--terracotta);
+}
+
+.scorecard-risk-meter.is-high::-moz-progress-bar {
+    background: var(--terracotta);
+}
+
+.scorecard-risk-meter.is-unrated::-webkit-progress-value {
+    background: var(--muted);
+}
+
+.scorecard-risk-meter.is-unrated::-moz-progress-bar {
+    background: var(--muted);
+}
+
+.scorecard-risk-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.scorecard-risk-metric {
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--canvas-soft);
+    border: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.scorecard-risk-metric span {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+.scorecard-risk-metric strong {
+    font-size: 16px;
+    color: var(--ink);
+}
+
+.scorecard-risk-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.scorecard-risk-list-card {
+    padding: 12px 16px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.scorecard-risk-subheading {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.scorecard-risk-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+@media (max-width: 768px) {
+    .scorecard-risk-metrics,
+    .scorecard-risk-columns {
+        grid-template-columns: 1fr;
+    }
+}

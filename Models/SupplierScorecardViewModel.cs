@@ -55,6 +55,20 @@ public class SupplierScorecardViewModel
     public List<SupplierCriterionBenchmark> CriterionBenchmarks { get; set; } = new();
 
     public List<SupplierBatchHistoryItem> BatchHistory { get; set; } = new();
+
+    public int RiskScore { get; set; }
+
+    public string RiskBand { get; set; } = "Unrated (New)";
+
+    public decimal? OlsTrendSlope { get; set; }
+
+    public decimal? PredictedNextCloseness { get; set; }
+
+    public decimal? ClosenessStdDev { get; set; }
+
+    public List<string> RiskDrivers { get; set; } = new();
+
+    public List<string> StrengthHighlights { get; set; } = new();
 }
 
 public class SupplierScorecardTrendPoint

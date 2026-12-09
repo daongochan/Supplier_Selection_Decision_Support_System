@@ -154,6 +154,13 @@ builder.Services.AddScoped<SensitivityAnalysisService>();
 
 builder.Services.AddScoped<DecisionResultService>();
 builder.Services.AddScoped<ReportService>();
+builder.Services.Configure<SupplierSelectionDSS.Models.AiCopilotOptions>(
+    builder.Configuration.GetSection(SupplierSelectionDSS.Models.AiCopilotOptions.SectionName));
+builder.Services.AddHttpClient(SupplierSelectionDSS.Infrastructure.AI.MultiProviderAiTransport.ClientName);
+builder.Services.AddScoped<SupplierSelectionDSS.Infrastructure.AI.IAiCopilotTransport, SupplierSelectionDSS.Infrastructure.AI.MultiProviderAiTransport>();
+builder.Services.AddScoped<RfqDocumentParser>();
+builder.Services.AddScoped<SupplierRiskScoringService>();
+builder.Services.AddScoped<AiCopilotService>();
 
 // =========================================================
 // AUTHENTICATION

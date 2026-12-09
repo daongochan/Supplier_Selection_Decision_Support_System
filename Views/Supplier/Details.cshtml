@@ -136,6 +136,72 @@
 </div>
 
 <!-- =========================================================
+     PREDICTIVE RISK & STABILITY ASSESSMENT
+     ========================================================= -->
+@{
+    var riskBadgeClass = Model.RiskBand switch
+    {
+        "Low Risk" => "is-low",
+        "Moderate Risk" => "is-moderate",
+        "High Risk" => "is-high",
+        _ => "is-unrated"
+    };
+}
+<section class="scorecard-panel scorecard-risk-panel" aria-labelledby="risk-panel-title">
+    <div class="scorecard-panel-header scorecard-risk-header">
+        <div>
+            <h2 id="risk-panel-title" class="scorecard-panel-title">Predictive Risk &amp; Stability Assessment</h2>
+            <p class="scorecard-panel-subtitle">OLS Closeness Coefficient forecast, score volatility, and cross-batch risk indicators</p>
+        </div>
+        <div class="scorecard-risk-summary">
+            <span class="scorecard-risk-badge @riskBadgeClass">@Model.RiskBand</span>
+            <strong class="scorecard-risk-score-text">@Model.RiskScore / 100</strong>
+        </div>
+    </div>
+
+    <div class="scorecard-risk-meter-row">
+        <label for="supplierRiskMeter" class="sr-only">Composite supplier risk index</label>
+        <progress id="supplierRiskMeter" class="scorecard-risk-meter @riskBadgeClass" max="100" value="@Model.RiskScore"></progress>
+    </div>
+
+    <div class="scorecard-risk-metrics">
+        <div class="scorecard-risk-metric">
+            <span>Predicted Next CC</span>
+            <strong>@(Model.PredictedNextCloseness.HasValue ? Model.PredictedNextCloseness.Value.ToString("0.0000") : "—")</strong>
+        </div>
+        <div class="scorecard-risk-metric">
+            <span>OLS Trend Slope</span>
+            <strong>@(Model.OlsTrendSlope.HasValue ? $"{(Model.OlsTrendSlope.Value >= 0 ? "+" : string.Empty)}{Model.OlsTrendSlope.Value:0.0000}" : "—")</strong>
+        </div>
+        <div class="scorecard-risk-metric">
+            <span>Closeness Volatility (&sigma;)</span>
+            <strong>@(Model.ClosenessStdDev.HasValue ? Model.ClosenessStdDev.Value.ToString("0.0000") : "—")</strong>
+        </div>
+    </div>
+
+    <div class="scorecard-risk-columns">
+        <div class="scorecard-risk-list-card">
+            <h3 class="scorecard-risk-subheading">Strength Highlights</h3>
+            <ul class="scorecard-risk-list">
+                @foreach (var item in Model.StrengthHighlights)
+                {
+                    <li>@item</li>
+                }
+            </ul>
+        </div>
+        <div class="scorecard-risk-list-card">
+            <h3 class="scorecard-risk-subheading">Risk Drivers &amp; Watchpoints</h3>
+            <ul class="scorecard-risk-list">
+                @foreach (var item in Model.RiskDrivers)
+                {
+                    <li>@item</li>
+                }
+            </ul>
+        </div>
+    </div>
+</section>
+
+<!-- =========================================================
      COMMERCIAL PROFILE & CLOSENESS TREND
      ========================================================= -->
 <div class="scorecard-grid">

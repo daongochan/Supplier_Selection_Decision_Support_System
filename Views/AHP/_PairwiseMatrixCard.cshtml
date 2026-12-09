@@ -324,6 +324,29 @@
                     }
                 </div>
             </div>
+
+            @if (Model.Result?.TransitivityCycles.Any() == true)
+            {
+                <div class="ahp-cycles-wrap">
+                    <details class="dss-accordion-item" open>
+                        <summary class="dss-accordion-summary">
+                            <span>Circular Transitivity Cycles Detected (@Model.Result.TransitivityCycles.Count)</span>
+                        </summary>
+                        <div class="dss-accordion-body">
+                            <ul class="ahp-cycles-list">
+                                @foreach (var cyc in Model.Result.TransitivityCycles)
+                                {
+                                    <li>
+                                        <strong>@cyc.TripleLabel</strong>
+                                        <span class="ahp-cr-pill @(cyc.Severity == "High" ? "is-warn" : "")">@cyc.Severity (Δln = @cyc.LogDiscrepancy.ToString("0.00"))</span>
+                                        <p>@cyc.Explanation</p>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    </details>
+                </div>
+            }
         }
 
         <!-- =================================================

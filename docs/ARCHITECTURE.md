@@ -23,8 +23,14 @@ graph TD
         TOPSISCalc["TOPSISCalculationService (Vector Norm, Competition Ranking)"]
         CrossVal["McdmCrossValidationService (Entropy, VIKOR, Critical Thresholds)"]
         SensCalc["SensitivityAnalysisService (±10%, ±20% Weight Perturbation)"]
+        RiskML["SupplierRiskScoringService (OLS Forecast, 0-100 Risk Classifier)"]
+        AiCopilot["AiCopilotService + RfqDocumentParser (Brief, RFQ, AHP Coach)"]
         BizServices["AHPService, GroupAHPService, TOPSISService, SupplierService, ..."]
         ExportServices["QuestPDF (PDF Export), ClosedXML (Excel Export & Import)"]
+    end
+
+    subgraph AIProviders [Multi-Provider AI Copilot - Optional]
+        GeminiAPI["Google Gemini Interactions v1 (store: false) / OpenAI / Offline Fallback"]
     end
 
     subgraph DataLayer [Tầng Dữ liệu]
@@ -39,11 +45,14 @@ graph TD
     Middleware --> Controllers
     Controllers --> Views
     Controllers --> BizServices
+    Controllers --> AiCopilot
     BizServices --> AHPCalc
     BizServices --> TOPSISCalc
     BizServices --> CrossVal
     BizServices --> SensCalc
+    BizServices --> RiskML
     BizServices --> ExportServices
+    AiCopilot -->|MultiProviderAiTransport| GeminiAPI
     BizServices --> EFContext
     ExportServices --> Storage
     EFContext --> SQLServer
@@ -106,8 +115,10 @@ Tích hợp Middleware tùy biến tự động chèn các tiêu đề bảo m�
 - `X-Frame-Options: SAMEORIGIN` (Chống Clickjacking).
 - `Referrer-Policy: strict-origin-when-cross-origin` (Bảo vệ thông tin chuyển hướng).
 
-### 3.4. Phòng chống Tấn công Giả mạo Yêu cầu (CSRF)
-- Đăng ký bộ lọc toàn cục `AutoValidateAntiforgeryTokenAttribute` trong `Program.cs`, tự động bảo vệ tất cả các HTTP method thay đổi trạng thái (`POST`, `PUT`, `DELETE`).
+### 3.5. Quản trị AI Copilot & Kiểm soát Đọc Tài liệu (Human-in-the-Loop)
+- **Không lưu dữ liệu phía nhà cung cấp (`store: false`):** Toàn bộ yêu cầu tới Gemini Interactions v1 ép đặt `"store": false`; hệ thống tự động dự phòng sang **Built-in Analytical Copilot (Offline)** nếu không cấu hình API key hoặc gặp lỗi HTTP.
+- **Không tự động ghi đè CSDL:** Tài liệu RFQ trích xuất từ `/Evaluation/AiExtractRfq`, ma trận gợi ý từ `/EvaluationBatch/{batchId}/AHP/AiSuggest`, và dự thảo giải trình `/DecisionResult/GenerateOverrideDraft` chỉ điền tạm vào giao diện để người dùng kiểm duyệt trước khi bấm Lưu/Phê duyệt.
+- **Chống XXE & Giới hạn tài nguyên:** `RfqDocumentParser` áp dụng `DtdProcessing.Prohibit`, giới hạn tối đa 10 MB/tệp và tối đa 10 tệp/lần phân tích.
 
 ---
 
@@ -131,6 +142,10 @@ Hệ thống quản lý 4 vai trò người dùng chuẩn hóa trong `Constants/
 | Chạy & Xem Không gian TOPSIS (`/TOPSIS/*`) | **Toàn quyền** | Không | **Toàn quyền** | Không |
 | Xem Kết quả Quyết định & Phân tích Độ nhạy (`/DecisionResult`) | Xem | Xem | Xem | Xem |
 | Phê duyệt / Từ chối / Yêu cầu Đánh giá lại | **Quyết định** | Không | Không | **Quyết định** |
+| AI Decision Brief (`POST /DecisionResult/GenerateAiBrief`) | **Thực hiện** | **Thực hiện** | **Thực hiện** | **Thực hiện** |
+| AI Override Justification Draft (`POST /DecisionResult/GenerateOverrideDraft`) | **Thực hiện** | Không | Không | **Thực hiện** |
+| AI RFQ Score Extractor (`POST /Evaluation/AiExtractRfq`) | **Thực hiện** | **Thực hiện** | **Thực hiện** | Không |
+| AI AHP Priority Coach (`POST .../AHP/AiSuggest`) | **Thực hiện** | Không | **Thực hiện** | Không |
 | Xuất & Tải Báo cáo (PDF / Excel) (`/Report/*`) | **Toàn quyền** | Không | Không | **Toàn quyền** |
 
 ---

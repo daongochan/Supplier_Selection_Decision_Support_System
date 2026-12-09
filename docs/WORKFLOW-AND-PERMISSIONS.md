@@ -55,6 +55,10 @@ stateDiagram-v2
 | **TOPSIS Workspace (`GET /TOPSIS`)** | Read | — | Read | — |
 | **Decision & Approval (`GET /DecisionResult`)** | Read | Read | Read | Read |
 | **Approve / Reject / Re-evaluate (`POST /DecisionResult/*`)** | Execute | — | — | Execute |
+| **AI Decision Brief (`POST /DecisionResult/GenerateAiBrief`)** | Execute | Execute | Execute | Execute |
+| **AI Override Draft (`POST /DecisionResult/GenerateOverrideDraft`)** | Execute | — | — | Execute |
+| **AI RFQ Score Extractor (`POST /Evaluation/AiExtractRfq`)** | Execute | Execute | Execute | — |
+| **AI AHP Priority Coach (`POST .../AHP/AiSuggest`)** | Execute | — | Execute | — |
 | **Reports (`/Report/*`)** | Generate & Download | — | — | Generate & Download |
 | **User Management (`/User/*`)** | Full CRUD | — | — | — |
 | **Audit Logs (`/AuditLog`)** | Read | — | — | — |
@@ -90,3 +94,14 @@ All mutations to a batch or its child tables follow a unified protocol via `Batc
 - **Self-Contained Frozen Snapshots (`BatchRoundSnapshots`):**
   - Both `RequestReevaluation` and `FinalApproval` serialize a `BatchRoundSnapshotData` (`SchemaVersion = 2`) payload containing all supplier codes/names, criterion codes/names/types/units, raw score matrix, AHP weights and consistency metrics, TOPSIS matrices, ranking, and sensitivity stability.
   - Once a batch is `Completed`, `DecisionResultService` and `ReportService` reconstruct all screens and PDF/Excel exports from the frozen snapshot so master-data renames never alter historical records.
+
+---
+
+## 6. AI Copilot Governance & Statistical Diagnostics (v1.8.0)
+
+- **Multi-Provider Transport & Zero-Retention:**
+  - `MultiProviderAiTransport` resolves providers in priority (`Gemini` Interactions v1 with `"store": false` and legacy model normalization to `"gemini-4-hydrogen"`, `OpenAiCompatible`/Ollama, or built-in deterministic fallback).
+- **Human-in-the-Loop Non-Persistence:**
+  - All AI advisory endpoints require CSRF validation (`[ValidateAntiForgeryToken]`), honor role `[Authorize]` gates, log structured usage via `AuditActions` (`GenerateAiDecisionBrief`, `GenerateAiOverrideDraft`, `ExtractAiRfqScores`, `SuggestAiAhpMatrix`), and never commit scores, weights, or approvals without explicit user submission.
+- **Zero-Key Analytical Parity:**
+  - Evaluator consensus divergence ($D_k$), AHP transitivity cycle checks, and supplier OLS trend + risk scoring (`0..100`) run 100% locally in deterministic C# services without external network dependencies.

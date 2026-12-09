@@ -768,9 +768,142 @@
         });
     }
 
+    function initAiElicitationCopilot() {
+        const aiForm = document.getElementById("ahpAiSuggestForm");
+        if (!aiForm) return;
+
+        const promptInput = document.getElementById("ahpAiPromptInput");
+        const submitBtn = document.getElementById("ahpAiSuggestBtn");
+        const progressEl = document.getElementById("ahpAiProgress");
+        const statusEl = document.getElementById("ahpAiStatus");
+        const resultEl = document.getElementById("ahpAiResult");
+        const providerBadge = document.getElementById("ahpAiProviderBadge");
+        const crBadge = document.getElementById("ahpAiCrBadge");
+        const rationaleEl = document.getElementById("ahpAiRationale");
+        const weightsEl = document.getElementById("ahpAiWeights");
+        const applyBtn = document.getElementById("ahpAiApplyBtn");
+
+        let latestDraft = null;
+
+        if (promptInput) {
+            promptInput.addEventListener("keydown", function (event) {
+                if (event.key === "Enter" && event.isComposing) {
+                    event.preventDefault();
+                }
+            });
+        }
+
+        aiForm.addEventListener("submit", async function (event) {
+            event.preventDefault();
+            if (!submitBtn) return;
+
+            submitBtn.disabled = true;
+            if (progressEl) progressEl.hidden = false;
+            if (statusEl) statusEl.textContent = "Generating consistent AHP priority draft...";
+
+            try {
+                const body = new FormData(aiForm);
+                const response = await fetch(aiForm.action, {
+                    method: "POST",
+                    body: body,
+                    headers: { "Accept": "application/json" }
+                });
+                const payload = await response.json();
+
+                if (!response.ok) {
+                    if (statusEl) {
+                        statusEl.textContent = (payload && payload.message) ? payload.message : "Unable to generate AI AHP draft.";
+                    }
+                    if (resultEl) resultEl.hidden = true;
+                    return;
+                }
+
+                latestDraft = payload;
+                if (providerBadge) {
+                    providerBadge.className = "ahp-live-badge ahp-live-consistent";
+                    providerBadge.textContent = payload.providerLabel || "AI Priority Coach";
+                }
+                if (crBadge) {
+                    const crVal = typeof payload.projectedCR === "number" ? payload.projectedCR.toFixed(4) : "0.0000";
+                    crBadge.textContent = "Projected CR: " + crVal + (payload.wasRepairedForConsistency ? " (Projected Consistent)" : "");
+                    crBadge.className = "ahp-cr-pill " + (payload.projectedIsConsistent ? "is-ok" : "is-warn");
+                }
+                if (rationaleEl) {
+                    rationaleEl.textContent = payload.overallRationale || "";
+                }
+                if (weightsEl) {
+                    weightsEl.replaceChildren();
+                    const frag = document.createDocumentFragment();
+                    (payload.projectedWeights || []).forEach(function (w) {
+                        const chip = document.createElement("div");
+                        chip.className = "ahp-live-weight-chip";
+                        const codeEl = document.createElement("strong");
+                        codeEl.textContent = w.criteriaCode || "";
+                        const pctEl = document.createElement("span");
+                        pctEl.textContent = ((Number(w.weightValue) || 0) * 100).toFixed(1) + "%";
+                        chip.title = (w.criteriaName || w.criteriaCode || "") + ": " + pctEl.textContent;
+                        chip.appendChild(codeEl);
+                        chip.appendChild(pctEl);
+                        frag.appendChild(chip);
+                    });
+                    weightsEl.appendChild(frag);
+                }
+
+                if (applyBtn) {
+                    applyBtn.disabled = !(payload.pairs && payload.pairs.length > 0);
+                }
+                if (resultEl) resultEl.hidden = false;
+                if (statusEl) {
+                    statusEl.textContent = "AI draft ready (" + (payload.pairs ? payload.pairs.length : 0) + " pairwise values). Click Apply Draft to preview in your matrix.";
+                }
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.textContent = "Error communicating with AI AHP elicitation endpoint.";
+                }
+            } finally {
+                submitBtn.disabled = false;
+                if (progressEl) progressEl.hidden = true;
+            }
+        });
+
+        if (applyBtn) {
+            applyBtn.addEventListener("click", function () {
+                if (!latestDraft || !Array.isArray(latestDraft.pairs)) return;
+
+                const targetFormId = aiForm.getAttribute("data-ai-target-form") || "ahpForm";
+                const targetForm = document.getElementById(targetFormId) ||
+                    document.querySelector('form[data-ahp-matrix-form="true"]');
+                if (!targetForm) return;
+
+                const parentPanel = targetForm.closest('[role="tabpanel"]');
+                if (parentPanel && parentPanel.hasAttribute("hidden")) {
+                    const tabBtn = document.querySelector('[data-tab-target="' + parentPanel.id + '"]');
+                    if (tabBtn) tabBtn.click();
+                }
+
+                let appliedCount = 0;
+                latestDraft.pairs.forEach(function (pair) {
+                    const sel = targetForm.querySelector(
+                        '.ahp-select[data-row-id="' + pair.criteriaRowId + '"][data-col-id="' + pair.criteriaColId + '"]'
+                    );
+                    if (sel && RECIPROCAL_MAP[pair.scaleCode]) {
+                        sel.value = pair.scaleCode;
+                        sel.dispatchEvent(new Event("change", { bubbles: true }));
+                        appliedCount++;
+                    }
+                });
+
+                if (statusEl) {
+                    statusEl.textContent = "Applied " + appliedCount + " drafted comparison(s) into the matrix. Review and save or submit when ready.";
+                }
+            });
+        }
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initNativeDialogs();
         initTabs();
+        initAiElicitationCopilot();
 
         document.querySelectorAll('form[data-ahp-matrix-form="true"]').forEach(function (form) {
             const isMainForm = form.id === "ahpForm";

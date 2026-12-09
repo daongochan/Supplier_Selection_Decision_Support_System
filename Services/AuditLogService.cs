@@ -37,6 +37,10 @@ public class AuditLogService
         public const string GenerateExcel = AuditActions.GenerateExcel;
         public const string DownloadPdf = AuditActions.DownloadPdf;
         public const string DownloadExcel = AuditActions.DownloadExcel;
+        public const string GenerateAiDecisionBrief = AuditActions.GenerateAiDecisionBrief;
+        public const string GenerateAiOverrideDraft = AuditActions.GenerateAiOverrideDraft;
+        public const string ExtractAiRfqScores = AuditActions.ExtractAiRfqScores;
+        public const string SuggestAiAhpMatrix = AuditActions.SuggestAiAhpMatrix;
     }
 
     private static readonly string[] SupportedActions = AuditActions.All;

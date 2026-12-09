@@ -894,3 +894,111 @@ dialog.dss-native-dialog {
             width: 100%;
         }
 }
+
+
+/* =========================================================
+   PHASE 3 — AI RFQ EXTRACTION COPILOT & PROGRESS
+   ========================================================= */
+
+.eval-ai-trigger-btn {
+    border-color: rgba(29, 78, 216, 0.45);
+    color: #1d4ed8;
+}
+
+.eval-ai-trigger-btn:hover {
+    background: rgba(29, 78, 216, 0.08);
+    border-color: #1d4ed8;
+}
+
+.eval-ai-dialog {
+    width: min(860px, 94vw);
+}
+
+.dss-ai-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    width: 100%;
+    block-size: 6px;
+    margin-top: 12px;
+    border-radius: 1e5px;
+    background: rgba(148, 163, 184, 0.25);
+    container-type: inline-size;
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.4s;
+}
+
+.dss-ai-progress[hidden] {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dss-ai-progress {
+        --progress-bar-indeterminate-animation-duration: 10s;
+    }
+}
+
+.dss-ai-progress::-webkit-progress-bar {
+    background: transparent;
+}
+
+.dss-ai-progress::-webkit-progress-value {
+    background: #1d4ed8;
+    border-radius: 1e5px;
+    animation: eval-ai-progress-slide var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+.dss-ai-progress::-moz-progress-bar {
+    background: #1d4ed8;
+    border-radius: 1e5px;
+    animation: eval-ai-progress-slide var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+@keyframes eval-ai-progress-slide {
+    from, to {
+        inline-size: var(--progress-bar-indeterminate-size);
+        margin-right: auto;
+    }
+    from {
+        translate: -100%;
+    }
+    to {
+        translate: 100cqi;
+    }
+}
+
+.dss-ai-status {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 18px;
+}
+
+.eval-ai-select-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.eval-ai-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.eval-ai-provider-meta {
+    font-size: 12px;
+    font-weight: 600;
+    color: #1d4ed8;
+}
+
+.score-input.is-ai-draft {
+    border-color: #2563eb;
+    background: rgba(37, 99, 235, 0.08);
+}

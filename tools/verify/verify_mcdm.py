@@ -485,6 +485,103 @@ def compute_kendall_tau_b(x, y):
     return max(-1.0, min(1.0, (conc - disc) / denom))
 
 
+def calculate_evaluator_log_divergence(expert_matrix, consensus_matrix):
+    """RMS logarithmic divergence D_k and extreme Saaty scale usage vs council matrix."""
+    n = len(expert_matrix)
+    pair_count = n * (n - 1) // 2
+    if n < 2 or len(consensus_matrix) != n or pair_count == 0:
+        return {
+            "divergence_index": 0.0,
+            "extreme_judgment_percent": 0.0,
+            "bias_alert_level": "Aligned"
+        }
+
+    sum_sq = 0.0
+    extreme_count = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            exp_val = max(float(expert_matrix[i][j]), 1e-9)
+            con_val = max(float(consensus_matrix[i][j]), 1e-9)
+            diff = math.log(exp_val) - math.log(con_val)
+            sum_sq += diff * diff
+            if exp_val >= 6.9995 or exp_val <= 0.1430:
+                extreme_count += 1
+
+    d_k = math.sqrt(sum_sq / pair_count)
+    extreme_pct = math.floor((extreme_count * 100.0 / pair_count) * 10.0 + 0.5) / 10.0
+    if d_k >= math.log(2.5):
+        alert = "High Divergence"
+    elif d_k >= math.log(1.75):
+        alert = "Moderate Divergence"
+    else:
+        alert = "Aligned"
+
+    return {
+        "divergence_index": round(d_k, 4),
+        "extreme_judgment_percent": round(extreme_pct, 1),
+        "bias_alert_level": alert
+    }
+
+
+def calculate_ols_trend_and_risk(closeness_series, attention_ratio, max_neg_delta_abs, approved_wins):
+    """OLS Closeness Coefficient forecast + 4-component 0-100 supplier risk classifier."""
+    k = len(closeness_series)
+    if k == 0:
+        return {
+            "risk_score": 0,
+            "risk_band": "Unrated (New)",
+            "ols_slope": None,
+            "predicted_next": None,
+            "std_dev": None
+        }
+
+    mean_y = sum(closeness_series) / k
+    last_y = closeness_series[-1]
+    c_eff = 0.6 * last_y + 0.4 * mean_y
+    closeness_risk = max(0.0, min(1.0, (0.75 - c_eff) / 0.55)) * 40.0
+
+    if k >= 2:
+        mean_x = (k - 1) / 2.0
+        num = sum((t - mean_x) * (closeness_series[t] - mean_y) for t in range(k))
+        den = sum((t - mean_x) ** 2 for t in range(k))
+        beta1 = num / den if den > 0 else 0.0
+        beta0 = mean_y - beta1 * mean_x
+        pred_next = max(0.0, min(1.0, beta0 + beta1 * k))
+        std_dev = math.sqrt(sum((y - mean_y) ** 2 for y in closeness_series) / k)
+        slope_risk = max(0.0, min(1.0, -beta1 / 0.08)) * 15.0
+        vol_risk = max(0.0, min(1.0, std_dev / 0.15)) * 10.0
+        trajectory_risk = slope_risk + vol_risk
+    else:
+        beta1 = None
+        pred_next = max(0.0, min(1.0, last_y))
+        std_dev = None
+        trajectory_risk = 8.0
+
+    safe_att = max(0.0, min(1.0, float(attention_ratio)))
+    safe_neg = max(0.0, float(max_neg_delta_abs))
+    benchmark_risk = max(0.0, min(25.0, safe_att * 15.0 + max(0.0, min(1.0, safe_neg / 0.25)) * 10.0))
+
+    win_rate = float(approved_wins) / k
+    win_history_risk = (1.0 - max(0.0, min(1.0, win_rate / 0.50))) * 10.0
+
+    raw_risk = closeness_risk + trajectory_risk + benchmark_risk + win_history_risk
+    risk_score = int(max(0, min(100, math.floor(raw_risk + 0.5))))
+    if risk_score <= 32:
+        risk_band = "Low Risk"
+    elif risk_score <= 60:
+        risk_band = "Moderate Risk"
+    else:
+        risk_band = "High Risk"
+
+    return {
+        "risk_score": risk_score,
+        "risk_band": risk_band,
+        "ols_slope": round(beta1, 8) if beta1 is not None else None,
+        "predicted_next": round(pred_next, 8),
+        "std_dev": round(std_dev, 8) if std_dev is not None else None
+    }
+
+
 def main():
     benchmarks = {}
 
@@ -666,6 +763,21 @@ def main():
         "kendall_ahp_vs_hybrid": round(compute_kendall_tau_b(r_ahp_neg, r_hyb_neg), 8)
     }
     print(f"Cross-Validation (4x4): VIKOR Q = {v_ahp['q_values']}, Spearman(TOPSIS, VIKOR) = {benchmarks['cross_validation_4x4']['spearman_topsis_vs_vikor']}")
+
+    # Phase 3 ML & Statistical Diagnostics Benchmarks
+    div_g3 = calculate_evaluator_log_divergence(g_m3, g_res["consensus_matrix"])
+    low_risk_series = [0.68, 0.74, 0.79, 0.83]
+    high_risk_series = [0.66, 0.54, 0.43, 0.35]
+    low_risk_res = calculate_ols_trend_and_risk(low_risk_series, 0.0, 0.0, 3)
+    high_risk_res = calculate_ols_trend_and_risk(high_risk_series, 0.75, 0.22, 0)
+    benchmarks["phase3_ml_diagnostics"] = {
+        "evaluator_g_m3_divergence": div_g3,
+        "low_risk_series": low_risk_series,
+        "low_risk_supplier": low_risk_res,
+        "high_risk_series": high_risk_series,
+        "high_risk_supplier": high_risk_res
+    }
+    print(f"Phase 3 Diagnostics: Expert3 Divergence = {div_g3['divergence_index']} ({div_g3['bias_alert_level']}), LowRisk = {low_risk_res['risk_score']}, HighRisk = {high_risk_res['risk_score']}")
 
     # Save to JSON
     out_dir = Path("tools/verify")

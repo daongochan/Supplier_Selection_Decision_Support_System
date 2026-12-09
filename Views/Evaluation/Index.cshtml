@@ -247,6 +247,14 @@
                 <i class="bi bi-upload"></i>
                 <span>Import Excel / CSV</span>
             </button>
+            <button type="button"
+                    class="btn-outline eval-ai-trigger-btn"
+                    command="show-modal"
+                    commandfor="evalAiExtractDialog"
+                    data-open-dialog="evalAiExtractDialog">
+                <i class="bi bi-stars" aria-hidden="true"></i>
+                <span>AI Extract RFQ Quotes</span>
+            </button>
         </div>
     </div>
 }
@@ -706,6 +714,120 @@
                     <button type="submit" id="evalDirectImportSubmitBtn" class="btn-primary">
                         <i class="bi bi-cloud-upload"></i>
                         <span>Import &amp; Save Directly</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <dialog id="evalAiExtractDialog"
+            class="dss-native-dialog eval-ai-dialog"
+            closedby="any"
+            aria-labelledby="evalAiExtractDialogTitle">
+        <div class="dss-dialog-card">
+            <div class="dss-dialog-header">
+                <div>
+                    <div class="page-eyebrow">AI RFQ DOCUMENT-TO-SCORE COPILOT</div>
+                    <h1 id="evalAiExtractDialogTitle" class="dss-dialog-title">
+                        Extract Vendor Quotes into Score Drafts (@Model.BatchCode)
+                    </h1>
+                </div>
+                <button type="button"
+                        class="dss-dialog-close-btn"
+                        aria-label="Close AI RFQ extraction dialog"
+                        command="close"
+                        commandfor="evalAiExtractDialog"
+                        data-close-dialog="evalAiExtractDialog">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <form id="evalAiExtractForm" method="post" enctype="multipart/form-data">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="batchId" value="@Model.BatchId" />
+
+                <div class="eval-import-field">
+                    <label for="evalAiFilesInput">Upload supplier RFQ documents (.pdf, .xlsx, .docx, .csv, .txt):</label>
+                    <input type="file"
+                           id="evalAiFilesInput"
+                           name="files"
+                           multiple
+                           accept=".pdf,.xlsx,.docx,.csv,.tsv,.txt,.md"
+                           class="form-control"
+                           autofocus />
+                </div>
+
+                <div class="eval-import-field">
+                    <label for="evalAiRawText">Or paste raw RFQ / email quote lines:</label>
+                    <textarea id="evalAiRawText"
+                              name="rawQuoteText"
+                              rows="4"
+                              class="form-control"
+                              placeholder="Example:&#10;SUP01 Alpha: Unit Price = 1250 USD, Lead Time = 14 days, Quality Rating = 8.8&#10;SUP02 Beta: Unit Price = 1180 USD, Lead Time = 21 days, Quality Rating = 7.9"></textarea>
+                </div>
+
+                <div class="eval-import-preview-bar">
+                    <button type="button"
+                            id="evalAiAnalyzeBtn"
+                            class="btn-primary"
+                            data-extract-url="@Url.Action("AiExtractRfq", "Evaluation", new { batchId = Model.BatchId })">
+                        <i class="bi bi-stars" aria-hidden="true"></i>
+                        <span>Analyze Quotes</span>
+                    </button>
+                    <button type="button"
+                            id="evalAiApplyBtn"
+                            class="btn-outline"
+                            disabled>
+                        <i class="bi bi-check2-square" aria-hidden="true"></i>
+                        <span>Apply Checked Drafts to Grid</span>
+                    </button>
+                </div>
+
+                <progress id="evalAiProgress"
+                          class="dss-ai-progress"
+                          aria-label="Analyzing RFQ documents"
+                          hidden></progress>
+
+                <div id="evalAiStatus" class="dss-ai-status" role="status" aria-live="polite"></div>
+
+                <div id="evalAiWarnings" class="eval-preview-errors" hidden></div>
+
+                <div id="evalAiResultsWrap" class="eval-import-preview-output" hidden>
+                    <div class="eval-ai-select-row">
+                        <label class="eval-ai-select-all">
+                            <input type="checkbox" id="evalAiSelectAllChk" checked />
+                            <span>Select all extracted candidates</span>
+                        </label>
+                        <span id="evalAiProviderMeta" class="eval-ai-provider-meta"></span>
+                    </div>
+                    <div tabindex="0"
+                         role="region"
+                         aria-labelledby="eval-ai-preview-caption"
+                         class="eval-preview-table-region">
+                        <table class="data-table eval-preview-table">
+                            <caption id="eval-ai-preview-caption" class="sr-only">AI-extracted supplier score candidates</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Use</th>
+                                    <th scope="col">Supplier</th>
+                                    <th scope="col">Criterion</th>
+                                    <th scope="col">Current</th>
+                                    <th scope="col">AI Draft</th>
+                                    <th scope="col">Citation / Confidence</th>
+                                </tr>
+                            </thead>
+                            <tbody id="evalAiResultsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="dss-dialog-actions">
+                    <button type="button"
+                            class="btn-outline"
+                            command="close"
+                            commandfor="evalAiExtractDialog"
+                            data-close-dialog="evalAiExtractDialog">
+                        Close
                     </button>
                 </div>
             </form>

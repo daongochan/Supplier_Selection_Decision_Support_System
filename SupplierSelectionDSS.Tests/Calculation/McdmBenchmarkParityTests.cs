@@ -305,4 +305,55 @@ public class McdmBenchmarkParityTests
         McdmCrossValidationService.ComputeKendallTauB(rAhpNeg, rVikorNeg)
             .Should().BeApproximately(bm.GetProperty("kendall_topsis_vs_vikor").GetDouble(), 1e-6);
     }
+
+    [Fact]
+    public void Phase3MlDiagnostics_EvaluatorDivergenceAndSupplierRisk_MatchPythonVerifier()
+    {
+        var root = LoadBenchmarkRoot();
+        var groupBm = root.GetProperty("group_ahp_aij_3x4");
+        var p3 = root.GetProperty("phase3_ml_diagnostics");
+
+        var consensusJson = groupBm.GetProperty("consensus_matrix").EnumerateArray().ToArray();
+        var consensus = new double[4, 4];
+        for (var i = 0; i < 4; i++)
+        {
+            var row = consensusJson[i].EnumerateArray().ToArray();
+            for (var j = 0; j < 4; j++)
+            {
+                consensus[i, j] = row[j].GetDouble();
+            }
+        }
+
+        var gM3 = new double[,]
+        {
+            { 1.0, 0.5, 5.0, 3.0 },
+            { 2.0, 1.0, 4.0, 3.0 },
+            { 0.2, 0.25, 1.0, 2.0 },
+            { 1.0 / 3.0, 1.0 / 3.0, 0.5, 1.0 }
+        };
+
+        var divBm = p3.GetProperty("evaluator_g_m3_divergence");
+        var (dK, extPct, alert) = GroupAHPService.CalculateEvaluatorDivergenceMetrics(gM3, consensus);
+        dK.Should().BeApproximately(divBm.GetProperty("divergence_index").GetDouble(), 1e-4);
+        extPct.Should().BeApproximately(divBm.GetProperty("extreme_judgment_percent").GetDouble(), 1e-1);
+        alert.Should().Be(divBm.GetProperty("bias_alert_level").GetString());
+
+        var lowSeries = p3.GetProperty("low_risk_series").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var lowBm = p3.GetProperty("low_risk_supplier");
+        var lowActual = SupplierRiskScoringService.ComputeCoreRiskMetrics(lowSeries, 0.0, 0.0, 3);
+        lowActual.RiskScore.Should().Be(lowBm.GetProperty("risk_score").GetInt32());
+        lowActual.RiskBand.Should().Be(lowBm.GetProperty("risk_band").GetString());
+        lowActual.OlsSlope!.Value.Should().BeApproximately(lowBm.GetProperty("ols_slope").GetDouble(), 1e-6);
+        lowActual.PredictedNext!.Value.Should().BeApproximately(lowBm.GetProperty("predicted_next").GetDouble(), 1e-6);
+        lowActual.StdDev!.Value.Should().BeApproximately(lowBm.GetProperty("std_dev").GetDouble(), 1e-6);
+
+        var highSeries = p3.GetProperty("high_risk_series").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var highBm = p3.GetProperty("high_risk_supplier");
+        var highActual = SupplierRiskScoringService.ComputeCoreRiskMetrics(highSeries, 0.75, 0.22, 0);
+        highActual.RiskScore.Should().Be(highBm.GetProperty("risk_score").GetInt32());
+        highActual.RiskBand.Should().Be(highBm.GetProperty("risk_band").GetString());
+        highActual.OlsSlope!.Value.Should().BeApproximately(highBm.GetProperty("ols_slope").GetDouble(), 1e-6);
+        highActual.PredictedNext!.Value.Should().BeApproximately(highBm.GetProperty("predicted_next").GetDouble(), 1e-6);
+        highActual.StdDev!.Value.Should().BeApproximately(highBm.GetProperty("std_dev").GetDouble(), 1e-6);
+    }
 }

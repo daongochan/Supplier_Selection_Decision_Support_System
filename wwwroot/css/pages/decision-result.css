@@ -1646,3 +1646,259 @@ input[type="range"].dss-range-slider::-moz-range-thumb {
 }
 
 
+/* =========================================================
+   PHASE 3 — AI DECISION COPILOT, PROGRESS & ACCORDIONS
+   ========================================================= */
+
+.ai-copilot-card {
+    margin-bottom: 24px;
+    border: 1px solid rgba(29, 78, 216, 0.22);
+    background: linear-gradient(180deg, rgba(239, 246, 255, 0.45) 0%, var(--surface) 48%);
+}
+
+.ai-copilot-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.ai-copilot-header h2 {
+    margin: 4px 0 6px;
+    font-size: 20px;
+}
+
+.ai-copilot-subtitle {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+    max-width: 72ch;
+}
+
+.ai-copilot-btn {
+    border-color: rgba(29, 78, 216, 0.45);
+    color: #1d4ed8;
+}
+
+.ai-copilot-btn:hover {
+    background: rgba(29, 78, 216, 0.08);
+    border-color: #1d4ed8;
+}
+
+.dss-ai-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    width: 100%;
+    block-size: 6px;
+    margin-top: 12px;
+    border-radius: 1e5px;
+    background: rgba(148, 163, 184, 0.25);
+    container-type: inline-size;
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dss-ai-progress {
+        --progress-bar-indeterminate-animation-duration: 10s;
+    }
+}
+
+.dss-ai-progress[hidden] {
+    display: none;
+}
+
+.dss-ai-progress::-webkit-progress-bar {
+    background: transparent;
+}
+
+.dss-ai-progress::-webkit-progress-value {
+    background: #1d4ed8;
+    border-radius: 1e5px;
+    animation: dss-ai-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+.dss-ai-progress::-moz-progress-bar {
+    background: #1d4ed8;
+    border-radius: 1e5px;
+    animation: dss-ai-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+@keyframes dss-ai-progress-indeterminate {
+    from, to {
+        inline-size: var(--progress-bar-indeterminate-size);
+        margin-right: auto;
+    }
+    from {
+        translate: -100%;
+    }
+    to {
+        translate: 100cqi;
+    }
+}
+
+.dss-ai-status {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 18px;
+}
+
+.ai-brief-panel {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-soft);
+}
+
+.ai-brief-banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.ai-provider-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(29, 78, 216, 0.12);
+    color: #1d4ed8;
+}
+
+.ai-brief-headline {
+    font-size: 16px;
+    color: var(--ink);
+}
+
+.ai-brief-summary {
+    margin: 0 0 14px;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--ink);
+}
+
+.ai-brief-verdicts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.ai-verdict-box {
+    padding: 12px 14px;
+    background: var(--canvas-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.ai-verdict-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--muted);
+    margin-bottom: 4px;
+}
+
+.ai-verdict-box p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ink);
+}
+
+.ai-accordion-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dss-accordion-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+}
+
+.dss-accordion-item > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+}
+
+.dss-accordion-item > summary::-webkit-details-marker {
+    display: none;
+}
+
+.dss-accordion-item > summary::before {
+    content: "";
+    inline-size: 0.55em;
+    block-size: 0.55em;
+    border-inline-end: 2px solid currentColor;
+    border-block-end: 2px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.2s ease;
+    flex-shrink: 0;
+}
+
+.dss-accordion-item[open] > summary::before {
+    transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dss-accordion-item > summary::before {
+        transition: none;
+    }
+}
+
+.dss-accordion-content {
+    padding: 0 16px 14px;
+}
+
+.ai-brief-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--ink);
+}
+
+.ai-brief-action-note {
+    margin: 10px 0 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(245, 158, 11, 0.1);
+    color: #92400e;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.ai-notes-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+
+@media (max-width: 768px) {
+    .ai-brief-verdicts {
+        grid-template-columns: 1fr;
+    }
+}
+
+

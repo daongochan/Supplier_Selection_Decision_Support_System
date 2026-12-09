@@ -932,6 +932,76 @@ else
     }
 
     <!-- =====================================================
+         AI DECISION COPILOT (EXECUTIVE BRIEF)
+         ===================================================== -->
+    <section class="decision-card ai-copilot-card" aria-labelledby="ai-brief-heading">
+        <div class="ai-copilot-header">
+            <div>
+                <div class="page-eyebrow">EXPLAINABLE AI COPILOT · HUMAN-IN-THE-LOOP</div>
+                <h2 id="ai-brief-heading">AI Executive Decision Brief</h2>
+                <p class="ai-copilot-subtitle">
+                    Synthesizes verified TOPSIS closeness gaps, sensitivity robustness, and cross-method consensus into an audit-ready management brief without modifying mathematical rankings.
+                </p>
+            </div>
+            <div class="ai-copilot-actions">
+                <form id="aiBriefTokenForm" method="post" class="sr-only">
+                    @Html.AntiForgeryToken()
+                </form>
+                <button type="button"
+                        id="generateAiBriefBtn"
+                        class="btn-outline ai-copilot-btn"
+                        data-brief-url="@Url.Action("GenerateAiBrief", "DecisionResult", new { batchId = Model.BatchId })">
+                    <i class="bi bi-stars" aria-hidden="true"></i>
+                    <span>Generate Executive Brief</span>
+                </button>
+            </div>
+        </div>
+
+        <progress id="aiBriefProgress"
+                  class="dss-ai-progress"
+                  aria-label="Generating executive decision brief"
+                  hidden></progress>
+
+        <div id="aiBriefStatus" class="dss-ai-status" role="status" aria-live="polite"></div>
+
+        <div id="aiBriefPanel" class="ai-brief-panel" hidden>
+            <div class="ai-brief-banner">
+                <span id="aiBriefProviderBadge" class="ai-provider-pill">Built-in Analytical Copilot</span>
+                <strong id="aiBriefHeadline" class="ai-brief-headline"></strong>
+            </div>
+
+            <p id="aiBriefSummary" class="ai-brief-summary"></p>
+
+            <div class="ai-brief-verdicts">
+                <div class="ai-verdict-box">
+                    <span class="ai-verdict-label">Sensitivity Robustness</span>
+                    <p id="aiBriefRobustness"></p>
+                </div>
+                <div class="ai-verdict-box">
+                    <span class="ai-verdict-label">Cross-Method Consensus</span>
+                    <p id="aiBriefCrossMethod"></p>
+                </div>
+            </div>
+
+            <div class="ai-accordion-group">
+                <details class="dss-accordion-item" open>
+                    <summary>Top Ranking Drivers &amp; Criterion Advantages</summary>
+                    <div class="dss-accordion-content">
+                        <ul id="aiBriefDriversList" class="ai-brief-list"></ul>
+                    </div>
+                </details>
+                <details class="dss-accordion-item">
+                    <summary>Trade-Offs, Critical Sensitivity Risks &amp; Recommended Next Action</summary>
+                    <div class="dss-accordion-content">
+                        <ul id="aiBriefRisksList" class="ai-brief-list"></ul>
+                        <p id="aiBriefActionNote" class="ai-brief-action-note"></p>
+                    </div>
+                </details>
+            </div>
+        </div>
+    </section>
+
+    <!-- =====================================================
          APPROVAL
          ===================================================== -->
 
@@ -1252,12 +1322,22 @@ else
                 </div>
 
                 <div class="decision-approval-notes-field" style="margin-top: 16px; margin-bottom: 20px;">
-                    <label for="approvalNotesInput" class="form-label" style="font-weight: 600; display: flex; align-items: center; gap: 8px;">
-                        <span>Decision Notes / Justification</span>
-                        <span id="rankWarningBadge" style="display: none; color: #dc2626; font-size: 12px; font-weight: normal; background: #fee2e2; padding: 2px 8px; border-radius: 4px;">
-                            <i class="bi bi-exclamation-triangle"></i> Justification is required when selecting a non-Rank-1 supplier
-                        </span>
-                    </label>
+                    <div class="ai-notes-label-row">
+                        <label for="approvalNotesInput" class="form-label" style="font-weight: 600; display: flex; align-items: center; gap: 8px; margin: 0;">
+                            <span>Decision Notes / Justification</span>
+                            <span id="rankWarningBadge" style="display: none; color: #dc2626; font-size: 12px; font-weight: normal; background: #fee2e2; padding: 2px 8px; border-radius: 4px;">
+                                <i class="bi bi-exclamation-triangle"></i> Justification is required when selecting a non-Rank-1 supplier
+                            </span>
+                        </label>
+                        <button type="button"
+                                id="aiDraftNotesBtn"
+                                class="btn-outline btn-sm ai-copilot-btn"
+                                data-draft-url="@Url.Action("GenerateOverrideDraft", "DecisionResult", new { batchId = Model.BatchId })">
+                            <i class="bi bi-magic" aria-hidden="true"></i>
+                            <span>Draft Justification with AI</span>
+                        </button>
+                    </div>
+                    <div id="aiDraftNotesStatus" class="dss-ai-status" role="status" aria-live="polite"></div>
                     <textarea id="approvalNotesInput"
                               name="notes"
                               class="form-control"

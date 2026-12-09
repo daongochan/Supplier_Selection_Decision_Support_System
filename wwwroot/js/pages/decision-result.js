@@ -786,6 +786,124 @@
         });
     }
 
+    function initAiDecisionCopilot() {
+        const briefBtn = document.getElementById("generateAiBriefBtn");
+        const progressEl = document.getElementById("aiBriefProgress");
+        const statusEl = document.getElementById("aiBriefStatus");
+        const panelEl = document.getElementById("aiBriefPanel");
+        const tokenInput = document.querySelector('#aiBriefTokenForm input[name="__RequestVerificationToken"]')
+            || document.querySelector('#approvalForm input[name="__RequestVerificationToken"]');
+
+        if (briefBtn && panelEl) {
+            briefBtn.addEventListener("click", async function () {
+                const url = briefBtn.getAttribute("data-brief-url");
+                if (!url) return;
+
+                briefBtn.disabled = true;
+                if (progressEl) progressEl.hidden = false;
+                if (statusEl) statusEl.textContent = "Synthesizing verified AHP, TOPSIS, sensitivity, and cross-method results...";
+
+                try {
+                    const body = new FormData();
+                    if (tokenInput) {
+                        body.append("__RequestVerificationToken", tokenInput.value);
+                    }
+
+                    const resp = await fetch(url, { method: "POST", body: body });
+                    const payload = await resp.json();
+                    if (!resp.ok) {
+                        if (statusEl) statusEl.textContent = payload.message || "Unable to generate AI executive brief.";
+                        return;
+                    }
+
+                    const badgeEl = document.getElementById("aiBriefProviderBadge");
+                    const headlineEl = document.getElementById("aiBriefHeadline");
+                    const summaryEl = document.getElementById("aiBriefSummary");
+                    const robustEl = document.getElementById("aiBriefRobustness");
+                    const crossEl = document.getElementById("aiBriefCrossMethod");
+                    const driversList = document.getElementById("aiBriefDriversList");
+                    const risksList = document.getElementById("aiBriefRisksList");
+                    const actionNoteEl = document.getElementById("aiBriefActionNote");
+
+                    if (badgeEl) badgeEl.textContent = (payload.providerLabel || "Analytical Copilot") + (payload.modelName ? " · " + payload.modelName : "");
+                    if (headlineEl) headlineEl.textContent = payload.executiveHeadline || "";
+                    if (summaryEl) summaryEl.textContent = payload.executiveSummary || "";
+                    if (robustEl) robustEl.textContent = payload.robustnessVerdict || "";
+                    if (crossEl) crossEl.textContent = payload.crossMethodVerdict || "";
+                    if (actionNoteEl) actionNoteEl.textContent = payload.recommendedActionNote || "";
+
+                    const populateList = (ul, items) => {
+                        if (!ul) return;
+                        ul.replaceChildren();
+                        (items || []).forEach(function (txt) {
+                            const li = document.createElement("li");
+                            li.textContent = txt;
+                            ul.appendChild(li);
+                        });
+                    };
+
+                    populateList(driversList, payload.topSupplierDrivers);
+                    populateList(risksList, payload.tradeOffRisks);
+
+                    panelEl.hidden = false;
+                    if (statusEl) {
+                        statusEl.textContent = payload.usedFallback && payload.fallbackNotice
+                            ? "Completed using verified offline fallback (" + payload.fallbackNotice + ")."
+                            : "Executive Decision Brief ready.";
+                    }
+                } catch {
+                    if (statusEl) statusEl.textContent = "Network error while generating executive brief.";
+                } finally {
+                    briefBtn.disabled = false;
+                    if (progressEl) progressEl.hidden = true;
+                }
+            });
+        }
+
+        const draftBtn = document.getElementById("aiDraftNotesBtn");
+        const notesInput = document.getElementById("approvalNotesInput");
+        const draftStatus = document.getElementById("aiDraftNotesStatus");
+        if (draftBtn && notesInput) {
+            draftBtn.addEventListener("click", async function () {
+                const url = draftBtn.getAttribute("data-draft-url");
+                const selectedRadio = document.querySelector('input[name="supplierId"]:checked');
+                if (!url || !selectedRadio) {
+                    if (draftStatus) draftStatus.textContent = "Select a supplier above before drafting justification.";
+                    return;
+                }
+
+                draftBtn.disabled = true;
+                if (draftStatus) draftStatus.textContent = "Drafting justification from peer score advantages...";
+
+                try {
+                    const body = new FormData();
+                    body.append("selectedSupplierId", selectedRadio.value);
+                    if (tokenInput) {
+                        body.append("__RequestVerificationToken", tokenInput.value);
+                    }
+
+                    const resp = await fetch(url, { method: "POST", body: body });
+                    const payload = await resp.json();
+                    if (!resp.ok) {
+                        if (draftStatus) draftStatus.textContent = payload.message || "Unable to draft AI justification.";
+                        return;
+                    }
+
+                    notesInput.value = payload.draftJustification || "";
+                    notesInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    notesInput.focus();
+                    if (draftStatus) {
+                        draftStatus.textContent = "AI draft inserted (" + (payload.providerLabel || "Copilot") + "). Review or edit before approving.";
+                    }
+                } catch {
+                    if (draftStatus) draftStatus.textContent = "Failed to generate AI justification draft.";
+                } finally {
+                    draftBtn.disabled = false;
+                }
+            });
+        }
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initApprovalForm();
         initSensitivityChart();
@@ -793,5 +911,6 @@
         initRoundDiff();
         initCrossMethodTabs();
         initCrossMethodChart();
+        initAiDecisionCopilot();
     });
 })();
