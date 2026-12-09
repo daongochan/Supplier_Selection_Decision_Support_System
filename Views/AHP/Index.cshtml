@@ -364,6 +364,59 @@ else
     </div>
 }
 
+<!-- =========================================================
+     AI PRIORITY ELICITATION COPILOT
+     ========================================================= -->
+@if (canCalculate && criteriaCount >= 2 && (!isCommitteeMode || showExpertTab))
+{
+    <section class="ahp-ai-panel" aria-labelledby="ahpAiTitle">
+        <div class="ahp-ai-header">
+            <div class="page-eyebrow">AI AHP PRIORITY ELICITATION COPILOT</div>
+            <h2 id="ahpAiTitle" class="ahp-ai-title">Draft a consistent Saaty pairwise matrix from strategic priorities</h2>
+            <p class="ahp-ai-subtitle">Describe procurement goals in English or Vietnamese. Any suggested draft is projected to CR &le; 0.10 before preview and never saves automatically.</p>
+        </div>
+
+        <form id="ahpAiSuggestForm"
+              method="post"
+              action="/EvaluationBatch/@Model.BatchId/AHP/AiSuggest"
+              data-ai-target-form="@(isCommitteeMode ? "ahpExpertForm" : "ahpForm")"
+              class="ahp-ai-form">
+            @Html.AntiForgeryToken()
+            <div class="ahp-ai-form-row">
+                <label for="ahpAiPromptInput" class="sr-only">Strategic procurement priorities prompt</label>
+                <input type="text"
+                       id="ahpAiPromptInput"
+                       name="objectivePrompt"
+                       class="form-control ahp-ai-input"
+                       maxlength="500"
+                       placeholder="e.g., Prioritize on-time delivery reliability and defect quality over raw unit price..." />
+                <button type="submit" id="ahpAiSuggestBtn" class="btn-outline ahp-ai-submit-btn">
+                    <i class="bi bi-stars" aria-hidden="true"></i>
+                    <span>Draft Matrix</span>
+                </button>
+            </div>
+        </form>
+
+        <progress id="ahpAiProgress" class="dss-ai-progress" hidden></progress>
+        <div id="ahpAiStatus" class="ahp-template-status" role="status" aria-live="polite"></div>
+
+        <div id="ahpAiResult" class="ahp-ai-result" hidden>
+            <div class="ahp-ai-result-meta">
+                <span id="ahpAiProviderBadge" class="ahp-live-badge"></span>
+                <span id="ahpAiCrBadge" class="ahp-cr-pill is-ok"></span>
+            </div>
+            <p id="ahpAiRationale" class="ahp-ai-rationale"></p>
+            <div id="ahpAiWeights" class="ahp-live-weights"></div>
+            <div class="ahp-ai-result-actions">
+                <button type="button" id="ahpAiApplyBtn" class="btn-primary ahp-ai-apply-btn">
+                    <i class="bi bi-check2-circle" aria-hidden="true"></i>
+                    <span>Apply Draft to Matrix</span>
+                </button>
+            </div>
+        </div>
+    </section>
+}
+
 
 @if (isCommitteeMode && groupWs != null)
 {
@@ -449,6 +502,7 @@ else
                                     <th>Voting Weight</th>
                                     <th>Share</th>
                                     <th>Individual CR</th>
+                                    <th>Consensus Alignment</th>
                                     <th>Status</th>
                                     <th>Submitted At</th>
                                 </tr>
@@ -456,6 +510,13 @@ else
                             <tbody>
                                 @foreach (var member in groupWs.Assignments)
                                 {
+                                    var biasClass = member.BiasAlertLevel switch
+                                    {
+                                        "High Divergence" => "is-high",
+                                        "Moderate Divergence" => "is-moderate",
+                                        "Aligned" => "is-aligned",
+                                        _ => "is-pending"
+                                    };
                                     <tr>
                                         <td>
                                             <strong>@member.FullName</strong>
@@ -470,6 +531,28 @@ else
                                                 <span class="ahp-cr-pill @(member.IsConsistent == true ? "is-ok" : "is-warn")">
                                                     @member.IndividualCR.Value.ToString("0.0000")
                                                 </span>
+                                            }
+                                            else
+                                            {
+                                                <span class="table-muted">—</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (!string.IsNullOrWhiteSpace(member.BiasAlertLevel))
+                                            {
+                                                <div class="ahp-bias-cell">
+                                                    <span class="ahp-bias-badge @biasClass">
+                                                        @member.BiasAlertLevel
+                                                        @if (member.ConsensusDivergenceIndex.HasValue)
+                                                        {
+                                                            <text> · D = @member.ConsensusDivergenceIndex.Value.ToString("0.000")</text>
+                                                        }
+                                                    </span>
+                                                    @if (!string.IsNullOrWhiteSpace(member.BiasDiagnosticNote))
+                                                    {
+                                                        <span class="ahp-bias-note">@member.BiasDiagnosticNote</span>
+                                                    }
+                                                </div>
                                             }
                                             else
                                             {
@@ -752,6 +835,29 @@ else
                                     </div>
                                     <div class="ahp-repair-list js-ahp-repair-list"></div>
                                 </div>
+
+                                @if (groupWs.CurrentUserTransitivityCycles.Any())
+                                {
+                                    <div class="ahp-cycles-wrap">
+                                        <details class="dss-accordion-item" open>
+                                            <summary class="dss-accordion-summary">
+                                                <span>Circular Transitivity Cycles Detected (@groupWs.CurrentUserTransitivityCycles.Count)</span>
+                                            </summary>
+                                            <div class="dss-accordion-body">
+                                                <ul class="ahp-cycles-list">
+                                                    @foreach (var cyc in groupWs.CurrentUserTransitivityCycles)
+                                                    {
+                                                        <li>
+                                                            <strong>@cyc.TripleLabel</strong>
+                                                            <span class="ahp-cr-pill @(cyc.Severity == "High" ? "is-warn" : "")">@cyc.Severity (Δln = @cyc.LogDiscrepancy.ToString("0.00"))</span>
+                                                            <p>@cyc.Explanation</p>
+                                                        </li>
+                                                    }
+                                                </ul>
+                                            </div>
+                                        </details>
+                                    </div>
+                                }
                             }
 
                             <div class="ahp-footer">

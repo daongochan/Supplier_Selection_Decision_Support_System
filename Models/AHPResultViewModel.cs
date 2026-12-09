@@ -26,4 +26,7 @@ public class AHPResultViewModel
 
     public List<AHPInconsistencySuggestionViewModel> InconsistencySuggestions { get; set; }
         = new();
+
+    public List<AhpTransitivityCycleViewModel> TransitivityCycles { get; set; }
+        = new();
 }

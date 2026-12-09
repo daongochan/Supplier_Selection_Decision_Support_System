@@ -130,10 +130,14 @@ public class AHPService
             TryBuildMatrixFromValues(criteria, model.Values, out var currentMatrix))
         {
             var calc = _calculationService.Calculate(currentMatrix);
+            var critTuples = criteria.Select(c => (c.CriteriaId, c.CriteriaCode, c.CriteriaName)).ToList();
             model.Result.InconsistencySuggestions = BuildSuggestionViewModels(
-                criteria.Select(c => (c.CriteriaId, c.CriteriaCode, c.CriteriaName)).ToList(),
+                critTuples,
                 currentMatrix,
                 calc);
+            model.Result.TransitivityCycles = _calculationService.DetectTransitivityCycles(
+                currentMatrix,
+                critTuples);
         }
 
         if (criteria.Count >= MinimumCriteriaCount)

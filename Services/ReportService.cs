@@ -809,6 +809,8 @@ public class ReportService
             reportData.SensitivityAnalysis = topsisWs.SensitivityAnalysis;
         }
 
+        reportData.ExecutiveBrief = AiCopilotService.BuildDeterministicDecisionBriefFromReportData(reportData);
+
         return reportData;
     }
 
@@ -1040,7 +1042,7 @@ public class ReportService
         var snapshotSha256 = Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes(snapshotRow.SnapshotData)));
 
-        return new ReportData
+        var frozenReport = new ReportData
         {
             Batch = frozenBatch,
             Scores = scores,
@@ -1060,6 +1062,8 @@ public class ReportService
             RoundNumber = snap.RoundNumber > 0 ? snap.RoundNumber : 1,
             LogoImagePath = ResolveLogoImagePath()
         };
+        frozenReport.ExecutiveBrief = AiCopilotService.BuildDeterministicDecisionBriefFromReportData(frozenReport);
+        return frozenReport;
     }
 
     private string? ResolveLogoImagePath()

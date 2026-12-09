@@ -152,6 +152,12 @@ public class GroupAHPService
 
                 if (criteria.Count >= 3 && TryBuildMatrix(criteria, myMap, out var myMatrix))
                 {
+                    var critTuples = criteria
+                        .Select(c => (c.CriteriaId, c.CriteriaCode, c.CriteriaName))
+                        .ToList();
+                    ws.CurrentUserTransitivityCycles =
+                        _calculationService.DetectTransitivityCycles(myMatrix, critTuples);
+
                     var myCalc = _calculationService.Calculate(myMatrix);
                     if (!myCalc.IsConsistent)
                     {
@@ -167,6 +173,7 @@ public class GroupAHPService
             }
 
             ws.ConsensusPreview = BuildConsensusPreview(criteria, assignments, compByUser);
+            PopulateEvaluatorBiasDiagnostics(criteria, assignments, assignmentVms, compByUser, ws.ConsensusPreview);
             return ws;
         }
         catch (Exception ex) when (IsSchemaMissingException(ex))
@@ -799,6 +806,145 @@ public class GroupAHPService
             }).ToList(),
             PairConsensus = pairVms
         };
+    }
+
+    public static (double DivergenceIndex, double ExtremeJudgmentPercent, string BiasAlertLevel)
+        CalculateEvaluatorDivergenceMetrics(
+            double[,] expertMatrix,
+            double[,] consensusMatrix)
+    {
+        var n = expertMatrix.GetLength(0);
+        if (n < 2 || consensusMatrix.GetLength(0) != n)
+        {
+            return (0.0, 0.0, "Aligned");
+        }
+
+        var pairCount = n * (n - 1) / 2;
+        var sumSq = 0.0;
+        var extremeCount = 0;
+
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = i + 1; j < n; j++)
+            {
+                var expVal = Math.Max(expertMatrix[i, j], 1e-9);
+                var conVal = Math.Max(consensusMatrix[i, j], 1e-9);
+                var diff = Math.Log(expVal) - Math.Log(conVal);
+                sumSq += diff * diff;
+
+                if (expVal >= 6.9995 || expVal <= 0.1430)
+                {
+                    extremeCount++;
+                }
+            }
+        }
+
+        var dK = pairCount > 0 ? Math.Sqrt(sumSq / pairCount) : 0.0;
+        var extremePct = pairCount > 0
+            ? Math.Round(extremeCount * 100.0 / pairCount, 1, MidpointRounding.AwayFromZero)
+            : 0.0;
+
+        var alertLevel = dK >= Math.Log(2.5)
+            ? "High Divergence"
+            : (dK >= Math.Log(1.75) ? "Moderate Divergence" : "Aligned");
+
+        return (Math.Round(dK, 4, MidpointRounding.AwayFromZero), extremePct, alertLevel);
+    }
+
+    private void PopulateEvaluatorBiasDiagnostics(
+        IReadOnlyList<Criterion> criteria,
+        IReadOnlyList<AhpevaluatorAssignment> assignments,
+        List<GroupAHPEvaluatorStatusViewModel> assignmentVms,
+        Dictionary<int, Dictionary<(int CriteriaRowId, int CriteriaColId), decimal>> compByUser,
+        GroupAHPConsensusPreviewViewModel preview)
+    {
+        if (criteria.Count < 2 || assignmentVms.Count == 0)
+        {
+            return;
+        }
+
+        var vmByUserId = assignmentVms.ToDictionary(v => v.UserId);
+        var n = criteria.Count;
+        double[,]? consensusMatrix = null;
+
+        if (preview.HasPreview && preview.PairConsensus.Count > 0)
+        {
+            consensusMatrix = new double[n, n];
+            for (var i = 0; i < n; i++)
+            {
+                consensusMatrix[i, i] = 1.0;
+            }
+
+            var indexByCriteriaId = criteria
+                .Select((c, idx) => (c.CriteriaId, idx))
+                .ToDictionary(x => x.CriteriaId, x => x.idx);
+
+            foreach (var p in preview.PairConsensus)
+            {
+                if (indexByCriteriaId.TryGetValue(p.CriteriaRowId, out var rIdx) &&
+                    indexByCriteriaId.TryGetValue(p.CriteriaColId, out var cIdx) &&
+                    p.AggregatedValue > 0)
+                {
+                    consensusMatrix[rIdx, cIdx] = p.AggregatedValue;
+                    consensusMatrix[cIdx, rIdx] = 1.0 / p.AggregatedValue;
+                }
+            }
+        }
+
+        foreach (var assignment in assignments)
+        {
+            if (!string.Equals(assignment.Status, StatusSubmitted, StringComparison.OrdinalIgnoreCase) ||
+                !vmByUserId.TryGetValue(assignment.UserId, out var vm))
+            {
+                continue;
+            }
+
+            if (!compByUser.TryGetValue(assignment.UserId, out var map) ||
+                !TryBuildMatrix(criteria, map, out var indMatrix))
+            {
+                continue;
+            }
+
+            if (consensusMatrix != null && preview.Weights.Count == n)
+            {
+                var (dK, extremePct, alertLevel) =
+                    CalculateEvaluatorDivergenceMetrics(indMatrix, consensusMatrix);
+
+                vm.ConsensusDivergenceIndex = dK;
+                vm.ExtremeJudgmentPercent = extremePct;
+                vm.BiasAlertLevel = alertLevel;
+
+                var indCalc = _calculationService.Calculate(indMatrix);
+                var maxIdx = 0;
+                var maxAbsShift = -1.0;
+                for (var idx = 0; idx < n; idx++)
+                {
+                    var absShift = Math.Abs(indCalc.Weights[idx] - (double)preview.Weights[idx].WeightValue);
+                    if (absShift > maxAbsShift)
+                    {
+                        maxAbsShift = absShift;
+                        maxIdx = idx;
+                    }
+                }
+
+                var deltaPct = Math.Round(
+                    (indCalc.Weights[maxIdx] - (double)preview.Weights[maxIdx].WeightValue) * 100.0,
+                    1,
+                    MidpointRounding.AwayFromZero);
+                var sign = deltaPct >= 0 ? "+" : string.Empty;
+
+                vm.BiasDiagnosticNote =
+                    $"RMS log-divergence {dK:0.000}; max weight shift on {criteria[maxIdx].CriteriaCode} ({sign}{deltaPct:0.0}%); extreme scale usage {extremePct:0.0}%.";
+            }
+            else
+            {
+                var (_, extremePct, _) = CalculateEvaluatorDivergenceMetrics(indMatrix, indMatrix);
+                vm.ExtremeJudgmentPercent = extremePct;
+                vm.BiasAlertLevel = "Pending Council";
+                vm.BiasDiagnosticNote =
+                    $"Extreme scale usage: {extremePct:0.0}%. Waiting for \u2265 2 consistent council submissions.";
+            }
+        }
     }
 
     private static string FormatContinuousRatio(double val)

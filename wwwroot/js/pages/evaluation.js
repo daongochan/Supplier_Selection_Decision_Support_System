@@ -272,28 +272,47 @@
             });
         });
 
-        // Native Dialog + Import Preview Workflow
+        // Native Dialog Helpers + Light-Dismiss & Invoker Fallbacks (handles Import & AI RFQ Dialogs)
         const importDialog = document.getElementById("evalImportDialog");
-        if (importDialog) {
-            importDialog.addEventListener("close", function () {
-                importDialog.returnValue = "";
+        const hasInvokerCommands = typeof HTMLButtonElement !== "undefined" &&
+            ("commandForElement" in HTMLButtonElement.prototype);
+
+        document.querySelectorAll("dialog.dss-native-dialog").forEach(function (dlg) {
+            dlg.addEventListener("close", function () {
+                dlg.returnValue = "";
             });
 
-            const hasInvokerCommands = typeof HTMLButtonElement !== "undefined" &&
-                ("commandForElement" in HTMLButtonElement.prototype);
-            if (!hasInvokerCommands) {
-                document.addEventListener("click", function (event) {
-                    const openBtn = event.target.closest("[data-open-dialog='evalImportDialog']");
-                    if (openBtn && typeof importDialog.showModal === "function" && !importDialog.open) {
-                        importDialog.showModal();
-                        return;
-                    }
-                    const closeBtn = event.target.closest("[data-close-dialog='evalImportDialog']");
-                    if (closeBtn && typeof importDialog.close === "function" && importDialog.open) {
-                        importDialog.close("cancel");
-                    }
-                });
+            if (!("closedBy" in HTMLDialogElement.prototype)) {
+                let pressedOutside = false;
+                const outside = function (e) {
+                    const r = dlg.getBoundingClientRect();
+                    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+                };
+                dlg.addEventListener("pointerdown", function (e) { pressedOutside = outside(e); });
+                dlg.addEventListener("pointerup", function (e) { if (pressedOutside && outside(e)) dlg.close(); });
             }
+        });
+
+        if (!hasInvokerCommands) {
+            document.addEventListener("click", function (event) {
+                const openBtn = event.target.closest("[data-open-dialog]");
+                if (openBtn) {
+                    const id = openBtn.getAttribute("data-open-dialog");
+                    const dlg = id ? document.getElementById(id) : null;
+                    if (dlg && typeof dlg.showModal === "function" && !dlg.open) {
+                        dlg.showModal();
+                    }
+                    return;
+                }
+                const closeBtn = event.target.closest("[data-close-dialog]");
+                if (closeBtn) {
+                    const id = closeBtn.getAttribute("data-close-dialog");
+                    const dlg = id ? document.getElementById(id) : null;
+                    if (dlg && typeof dlg.close === "function" && dlg.open) {
+                        dlg.close("cancel");
+                    }
+                }
+            });
         }
 
         const fileInput = document.getElementById("evalImportFileInput");
@@ -442,6 +461,191 @@
                 }
                 if (importDialog && importDialog.open) {
                     importDialog.close("applied");
+                }
+            });
+        }
+
+        // AI RFQ Document-to-Score Extraction Copilot
+        const aiDialog = document.getElementById("evalAiExtractDialog");
+        const aiForm = document.getElementById("evalAiExtractForm");
+        const aiFilesInput = document.getElementById("evalAiFilesInput");
+        const aiRawText = document.getElementById("evalAiRawText");
+        const aiAnalyzeBtn = document.getElementById("evalAiAnalyzeBtn");
+        const aiApplyBtn = document.getElementById("evalAiApplyBtn");
+        const aiProgress = document.getElementById("evalAiProgress");
+        const aiStatus = document.getElementById("evalAiStatus");
+        const aiWarnings = document.getElementById("evalAiWarnings");
+        const aiResultsWrap = document.getElementById("evalAiResultsWrap");
+        const aiResultsBody = document.getElementById("evalAiResultsBody");
+        const aiSelectAllChk = document.getElementById("evalAiSelectAllChk");
+        const aiProviderMeta = document.getElementById("evalAiProviderMeta");
+        let lastAiExtraction = null;
+
+        if (aiRawText && aiAnalyzeBtn) {
+            aiRawText.addEventListener("keydown", function (e) {
+                if (e.isComposing) return;
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    aiAnalyzeBtn.click();
+                }
+            });
+        }
+
+        if (aiSelectAllChk && aiResultsBody) {
+            aiSelectAllChk.addEventListener("change", function () {
+                aiResultsBody.querySelectorAll('input[type="checkbox"]').forEach(function (chk) {
+                    chk.checked = aiSelectAllChk.checked;
+                });
+            });
+        }
+
+        if (aiAnalyzeBtn && aiForm) {
+            aiAnalyzeBtn.addEventListener("click", async function () {
+                const hasFiles = aiFilesInput && aiFilesInput.files && aiFilesInput.files.length > 0;
+                const rawTxt = aiRawText ? aiRawText.value.trim() : "";
+                if (!hasFiles && !rawTxt) {
+                    if (aiStatus) aiStatus.textContent = "Select one or more RFQ files or paste quote text first.";
+                    if (aiRawText) aiRawText.focus();
+                    return;
+                }
+
+                const formData = new FormData();
+                if (hasFiles) {
+                    Array.from(aiFilesInput.files).forEach(function (f) {
+                        formData.append("files", f);
+                    });
+                }
+                formData.append("rawQuoteText", rawTxt);
+                const tokenEl = aiForm.querySelector('input[name="__RequestVerificationToken"]');
+                if (tokenEl) {
+                    formData.append("__RequestVerificationToken", tokenEl.value);
+                }
+
+                aiAnalyzeBtn.disabled = true;
+                if (aiApplyBtn) aiApplyBtn.disabled = true;
+                if (aiProgress) aiProgress.hidden = false;
+                if (aiStatus) aiStatus.textContent = "Parsing RFQ documents and matching supplier criteria...";
+
+                try {
+                    const resp = await fetch(aiAnalyzeBtn.getAttribute("data-extract-url"), {
+                        method: "POST",
+                        body: formData
+                    });
+                    const payload = await resp.json();
+                    if (!resp.ok) {
+                        if (aiStatus) aiStatus.textContent = payload.message || "RFQ extraction failed.";
+                        return;
+                    }
+
+                    lastAiExtraction = payload;
+                    const candidates = payload.candidates || [];
+                    const warns = payload.warnings || [];
+
+                    if (aiWarnings) {
+                        if (warns.length) {
+                            aiWarnings.replaceChildren();
+                            warns.forEach(function (w) {
+                                const div = document.createElement("div");
+                                div.textContent = w;
+                                aiWarnings.appendChild(div);
+                            });
+                            aiWarnings.hidden = false;
+                        } else {
+                            aiWarnings.hidden = true;
+                            aiWarnings.replaceChildren();
+                        }
+                    }
+
+                    if (aiProviderMeta) {
+                        aiProviderMeta.textContent = (payload.providerLabel || "Copilot") + " · " + candidates.length + " candidate(s)";
+                    }
+
+                    if (aiResultsBody) {
+                        aiResultsBody.replaceChildren();
+                        const frag = document.createDocumentFragment();
+                        candidates.forEach(function (c, idx) {
+                            const tr = document.createElement("tr");
+
+                            const tdChk = document.createElement("td");
+                            const chk = document.createElement("input");
+                            chk.type = "checkbox";
+                            chk.checked = true;
+                            chk.setAttribute("data-cand-idx", String(idx));
+                            chk.setAttribute("aria-label", "Apply " + c.supplierCode + " " + c.criteriaCode);
+                            tdChk.appendChild(chk);
+
+                            const thSup = document.createElement("th");
+                            thSup.scope = "row";
+                            thSup.textContent = c.supplierCode + " · " + c.supplierName;
+
+                            const tdCrit = document.createElement("td");
+                            tdCrit.textContent = c.criteriaCode + " (" + c.criteriaName + ")";
+
+                            const tdCurr = document.createElement("td");
+                            tdCurr.textContent = c.existingScore !== null && c.existingScore !== undefined ? String(c.existingScore) : "—";
+
+                            const tdProp = document.createElement("td");
+                            const strong = document.createElement("strong");
+                            strong.textContent = String(c.proposedScore);
+                            tdProp.appendChild(strong);
+
+                            const tdCite = document.createElement("td");
+                            tdCite.textContent = "[" + c.confidence + "] " + c.sourceFile + ": " + (c.sourceSnippet || "");
+
+                            tr.appendChild(tdChk);
+                            tr.appendChild(thSup);
+                            tr.appendChild(tdCrit);
+                            tr.appendChild(tdCurr);
+                            tr.appendChild(tdProp);
+                            tr.appendChild(tdCite);
+                            frag.appendChild(tr);
+                        });
+                        aiResultsBody.appendChild(frag);
+                    }
+
+                    if (aiResultsWrap) aiResultsWrap.hidden = candidates.length === 0;
+                    if (aiApplyBtn) aiApplyBtn.disabled = candidates.length === 0;
+                    if (aiSelectAllChk) aiSelectAllChk.checked = true;
+                    if (aiStatus) {
+                        aiStatus.textContent = candidates.length > 0
+                            ? "Review extracted drafts below, uncheck any uncertain rows, then apply to the matrix."
+                            : "No matching supplier criterion scores extracted.";
+                    }
+                } catch {
+                    if (aiStatus) aiStatus.textContent = "Error communicating with AI RFQ extraction service.";
+                } finally {
+                    aiAnalyzeBtn.disabled = false;
+                    if (aiProgress) aiProgress.hidden = true;
+                }
+            });
+        }
+
+        if (aiApplyBtn && aiResultsBody) {
+            aiApplyBtn.addEventListener("click", function () {
+                if (!lastAiExtraction || !lastAiExtraction.candidates) return;
+
+                let applied = 0;
+                aiResultsBody.querySelectorAll('input[type="checkbox"]:checked').forEach(function (chk) {
+                    const idx = Number(chk.getAttribute("data-cand-idx"));
+                    const c = lastAiExtraction.candidates[idx];
+                    if (!c) return;
+                    const inp = inputByIds.get(c.supplierId + "_" + c.criteriaId);
+                    if (inp) {
+                        inp.value = String(c.proposedScore);
+                        inp.classList.add("is-ai-draft");
+                        validateInputValue(inp);
+                        applied++;
+                    }
+                });
+
+                updateProgress();
+                refreshAllColumnOutliers();
+
+                if (pasteStatusEl) {
+                    pasteStatusEl.textContent = "Applied " + applied + " AI-extracted draft score(s). Review blue-tinted cells and click 'Save evaluation' to persist.";
+                }
+                if (aiDialog && aiDialog.open) {
+                    aiDialog.close("applied");
                 }
             });
         }

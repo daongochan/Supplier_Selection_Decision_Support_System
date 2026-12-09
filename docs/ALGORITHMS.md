@@ -224,3 +224,33 @@ Mức đồng thuận thứ tự giữa **AHP-TOPSIS** với **VIKOR**, **Hybrid
 
 ### 6.4. Ngưỡng Trọng số Tới hạn (Critical Weight Thresholds)
 Với từng tiêu chí $k$, thuật toán quét và tinh chỉnh bằng **phương pháp chia đôi (bisection — 28 vòng lặp)** trên miền $[0.001, 0.999]$ (tái cân bằng tỷ lệ các tiêu chí còn lại) để xác định điểm cận dưới và cận trên nhỏ nhất làm thay đổi nhà cung cấp hạng `#1` của TOPSIS, phân loại mức độ nhạy cảm thành *Highly Sensitive*, *Moderately Sensitive*, *Robust*, hoặc *Immune (No Reversal)*.
+
+---
+
+## 7. Phản hồi Thông minh AHP, Phát hiện Thiên lệch Hội đồng & Phân loại Rủi ro Nhà cung cấp
+
+### 7.1. Phát hiện Chu trình Bắc cầu AHP (Transitivity Cycles) & Chiếu Ma trận Saaty Nhất quán
+- **Phát hiện mâu thuẫn bắc cầu bậc 3:** Với mọi bộ ba tiêu chí $(i, j, k)$, sai lệch bắc cầu theo thang logarit là:
+  $$\Delta \ln_{ijk} = \left|\ln(a_{ij}) + \ln(a_{jk}) - \ln(a_{ik})\right|$$
+  Hệ thống xác định bộ ba vi phạm bắc cầu về chiều ưu tiên khi hai cặp đầu cùng ưu tiên theo một hướng nhưng cặp tổng hợp bị đảo ngược mạnh, phân loại mức độ *High* ($\Delta \ln \ge \ln 4.5$) hoặc *Moderate*.
+- **Chiếu ma trận Saaty từ trọng số gợi ý (`ProjectWeightsToConsistentSaatyMatrix`):** Khi `AiCopilotService` gợi ý hoặc chỉnh sửa vector trọng số $w = (w_1, \dots, w_n)$, từng cặp $(i, j)$ được lượng tử hóa về thang Saaty rời rạc gần nhất theo khoảng cách logarit. Nếu $CR > 0.10$, hệ thống làm mịn dần vector trọng số về phân phối đều cho đến khi $CR \le 0.10$.
+
+### 7.2. Chỉ số Phân kỳ Hội đồng Chuyên gia ($D_k$ — Group AHP Bias Diagnostics)
+Trong chế độ Group AHP, từng chuyên gia $k$ đã nộp ma trận hợp lệ được đối chiếu với ma trận đồng thuận AIJ $[a_{ij}^{(G)}]$ bằng sai số căn phương trung bình logarit (RMS Log-Divergence) trên tam giác trên:
+$$D_k = \sqrt{\frac{2}{n(n-1)} \sum_{1 \le i < j \le n} \left(\ln a_{ij}^{(k)} - \ln a_{ij}^{(G)}\right)^2}$$
+- **Phân ngưỡng cảnh báo (`BiasAlertLevel`):**
+  - `Aligned`: $D_k < \ln(1.75) \approx 0.5596$
+  - `Moderate Divergence`: $\ln(1.75) \le D_k < \ln(2.5)$
+  - `High Divergence`: $D_k \ge \ln(2.5) \approx 0.9163$
+- Hệ thống đồng thời đo **tỷ lệ phán đoán cực đoan** (`ExtremeJudgmentPercent`, số cặp có $a_{ij}^{(k)} \ge 7$ hoặc $\le 1/7$) và độ lệch trọng số lớn nhất trên từng tiêu chí để hỗ trợ Chủ tọa thảo luận hiệu chỉnh.
+
+### 7.3. Dự báo Xu hướng OLS & Bộ Phân loại Rủi ro Nhà cung cấp (`0..100`)
+Cho chuỗi lịch sử $K$ đợt xếp hạng của một nhà cung cấp $y_0, y_1, \dots, y_{K-1}$ ($y_t = CC_t \in [0, 1]$):
+- Nếu $K = 0$: điểm rủi ro `0`, nhãn **`Unrated (New)`**.
+- Nếu $K \ge 2$: ước lượng hồi quy tuyến tính OLS ($\hat{y}_t = \beta_0 + \beta_1 t$) dự báo $CC_{t+1} = \text{clamp}(\beta_0 + \beta_1 K, 0, 1)$ và độ lệch chuẩn tổng thể $\sigma = \sqrt{\frac{1}{K}\sum_t (y_t - \bar{y})^2}$.
+- **Điểm Rủi ro Tổng hợp (`RiskScore` $\in [0, 100]$):** Tổng hợp 4 thành phần:
+  1. **Mức Closeness hiệu dụng ($0..40$):** dựa trên $C_{\text{eff}} = 0.6 y_{K-1} + 0.4 \bar{y}$.
+  2. **Quỹ đạo & Độ biến động ($0..25$):** độ dốc âm $-\beta_1$ ($0..15$) + độ biến động $\sigma$ ($0..10$).
+  3. **Suy giảm chuẩn tiêu chí ($0..25$):** tỷ lệ tiêu chí `"Needs Attention"` và mức hụt sâu nhất so với trung bình cùng đợt.
+  4. **Tỷ lệ thắng thầu ($0..10$):** bổ sung rủi ro khi tỷ lệ phê duyệt dưới $50\%$.
+- **Phân tầng cảnh báo:** **`Low Risk`** ($\le 32$), **`Moderate Risk`** ($33..60$), **`High Risk`** ($> 60$).

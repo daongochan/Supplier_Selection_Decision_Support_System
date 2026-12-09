@@ -9,6 +9,7 @@ namespace SupplierSelectionDSS.Services;
 public class SupplierService
 {
     private readonly ApplicationDbContext _context;
+    private readonly SupplierRiskScoringService _riskScoringService;
 
 
     private static readonly int[] AllowedPageSizes =
@@ -20,9 +21,11 @@ public class SupplierService
 
 
     public SupplierService(
-        ApplicationDbContext context)
+        ApplicationDbContext context,
+        SupplierRiskScoringService? riskScoringService = null)
     {
         _context = context;
+        _riskScoringService = riskScoringService ?? new SupplierRiskScoringService();
     }
 
 
@@ -787,7 +790,7 @@ public class SupplierService
                     : "Stable";
         }
 
-        return new SupplierScorecardViewModel
+        var scorecard = new SupplierScorecardViewModel
         {
             SupplierId = supplier.SupplierId,
             SupplierCode = supplier.SupplierCode,
@@ -826,5 +829,8 @@ public class SupplierService
                 .ThenByDescending(b => b.BatchId)
                 .ToList()
         };
+
+        _riskScoringService.EvaluateRisk(scorecard);
+        return scorecard;
     }
 }

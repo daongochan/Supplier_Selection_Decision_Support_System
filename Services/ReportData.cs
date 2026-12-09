@@ -26,6 +26,8 @@ public class ReportData
 
     public Models.SensitivityAnalysisResultViewModel? SensitivityAnalysis { get; set; }
 
+    public Models.AiDecisionBriefResultViewModel? ExecutiveBrief { get; set; }
+
     public string MethodVersion { get; set; } = Models.BatchSnapshotPayload.CurrentMethodVersion;
 
     public string? SnapshotSha256 { get; set; }

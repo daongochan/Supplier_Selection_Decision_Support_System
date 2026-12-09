@@ -25,6 +25,10 @@ public static class AuditActions
     public const string GenerateExcel = "Generate Excel";
     public const string DownloadPdf = "Download PDF";
     public const string DownloadExcel = "Download Excel";
+    public const string GenerateAiDecisionBrief = "Generate AI Decision Brief";
+    public const string GenerateAiOverrideDraft = "Draft AI Override Justification";
+    public const string ExtractAiRfqScores = "Extract AI RFQ Scores";
+    public const string SuggestAiAhpMatrix = "Suggest AI AHP Matrix";
     public const string LoginSuccess = "Login Success";
     public const string LoginFailed = "Login Failed";
 
@@ -53,6 +57,10 @@ public static class AuditActions
         GenerateExcel,
         DownloadPdf,
         DownloadExcel,
+        GenerateAiDecisionBrief,
+        GenerateAiOverrideDraft,
+        ExtractAiRfqScores,
+        SuggestAiAhpMatrix,
         LoginSuccess,
         LoginFailed
     };

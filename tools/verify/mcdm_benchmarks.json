@@ -532,5 +532,38 @@
     "kendall_ahp_vs_entropy": 0.33333333,
     "spearman_ahp_vs_hybrid": 0.8,
     "kendall_ahp_vs_hybrid": 0.66666667
+  },
+  "phase3_ml_diagnostics": {
+    "evaluator_g_m3_divergence": {
+      "divergence_index": 0.6332,
+      "extreme_judgment_percent": 0.0,
+      "bias_alert_level": "Moderate Divergence"
+    },
+    "low_risk_series": [
+      0.68,
+      0.74,
+      0.79,
+      0.83
+    ],
+    "low_risk_supplier": {
+      "risk_score": 4,
+      "risk_band": "Low Risk",
+      "ols_slope": 0.05,
+      "predicted_next": 0.885,
+      "std_dev": 0.05612486
+    },
+    "high_risk_series": [
+      0.66,
+      0.54,
+      0.43,
+      0.35
+    ],
+    "high_risk_supplier": {
+      "risk_score": 78,
+      "risk_band": "High Risk",
+      "ols_slope": -0.104,
+      "predicted_next": 0.235,
+      "std_dev": 0.11672618
+    }
   }
 }

@@ -16,16 +16,19 @@ public class DecisionResultController : Controller
 {
     private readonly DecisionResultService _service;
     private readonly AuditLogService _auditLogService;
+    private readonly AiCopilotService? _aiCopilotService;
     private readonly ILogger<DecisionResultController> _logger;
 
     public DecisionResultController(
         DecisionResultService service,
         AuditLogService auditLogService,
-        ILogger<DecisionResultController>? logger = null)
+        ILogger<DecisionResultController>? logger = null,
+        AiCopilotService? aiCopilotService = null)
     {
         _service = service;
         _auditLogService = auditLogService;
         _logger = logger ?? NullLogger<DecisionResultController>.Instance;
+        _aiCopilotService = aiCopilotService;
     }
 
 
@@ -582,5 +585,130 @@ public class DecisionResultController : Controller
             {
                 batchId
             });
+    }
+
+
+    // =========================================================
+    // AI DECISION BRIEF & OVERRIDE COPILOT
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Route("EvaluationBatch/{batchId:int}/Result/AiBrief")]
+    public async Task<IActionResult> GenerateAiBrief(
+        int batchId,
+        CancellationToken cancellationToken = default)
+    {
+        if (batchId <= 0)
+        {
+            return BadRequest(new { message = "Invalid batch identifier." });
+        }
+
+        var result = await _service.GetResultAsync(batchId);
+        if (result == null)
+        {
+            return NotFound(new { message = "Evaluation batch not found." });
+        }
+
+        if (!result.Ranking.Any())
+        {
+            return BadRequest(new { message = "TOPSIS results are not available for this batch yet." });
+        }
+
+        var brief = _aiCopilotService != null
+            ? await _aiCopilotService.GenerateDecisionBriefAsync(result, cancellationToken)
+            : AiCopilotService.BuildDeterministicDecisionBrief(result);
+
+        var userId = User.GetUserId();
+        if (userId.HasValue)
+        {
+            try
+            {
+                await _auditLogService.LogAsync(
+                    userId.Value,
+                    AuditLogService.Actions.GenerateAiDecisionBrief,
+                    "EvaluationBatches",
+                    batchId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        brief.ProviderLabel,
+                        brief.ModelName,
+                        brief.UsedFallback,
+                        brief.ExecutiveHeadline
+                    }),
+                    $"Generated AI Executive Decision Brief for Batch #{batchId} via {brief.ProviderLabel}.");
+            }
+            catch
+            {
+                // Audit logging must never block advisory brief rendering
+            }
+        }
+
+        return Ok(brief);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.Manager)]
+    [Route("EvaluationBatch/{batchId:int}/Result/AiOverrideDraft")]
+    public async Task<IActionResult> GenerateOverrideDraft(
+        int batchId,
+        int selectedSupplierId,
+        CancellationToken cancellationToken = default)
+    {
+        if (batchId <= 0)
+        {
+            return BadRequest(new { message = "Invalid batch identifier." });
+        }
+
+        var result = await _service.GetResultAsync(batchId);
+        if (result == null)
+        {
+            return NotFound(new { message = "Evaluation batch not found." });
+        }
+
+        if (!result.Ranking.Any())
+        {
+            return BadRequest(new { message = "TOPSIS results are not available for this batch yet." });
+        }
+
+        if (result.Ranking.All(r => r.SupplierId != selectedSupplierId))
+        {
+            return BadRequest(new { message = "Selected supplier does not belong to this batch ranking." });
+        }
+
+        var draft = _aiCopilotService != null
+            ? await _aiCopilotService.GenerateOverrideDraftAsync(result, selectedSupplierId, cancellationToken)
+            : AiCopilotService.BuildDeterministicOverrideDraft(result, selectedSupplierId);
+
+        var userId = User.GetUserId();
+        if (userId.HasValue)
+        {
+            try
+            {
+                await _auditLogService.LogAsync(
+                    userId.Value,
+                    AuditLogService.Actions.GenerateAiOverrideDraft,
+                    "Approvals",
+                    batchId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        draft.ProviderLabel,
+                        draft.UsedFallback,
+                        draft.SelectedSupplierCode,
+                        draft.SelectedRank,
+                        draft.IsOverrideOfRank1
+                    }),
+                    $"Drafted AI approval justification for {draft.SelectedSupplierCode} (Rank #{draft.SelectedRank}) in Batch #{batchId}.");
+            }
+            catch
+            {
+                // Audit logging must never block draft creation
+            }
+        }
+
+        return Ok(draft);
     }
 }

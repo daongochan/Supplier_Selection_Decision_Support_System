@@ -19,18 +19,21 @@ public class AHPController : Controller
     private readonly AHPService _ahpService;
     private readonly GroupAHPService _groupAhpService;
     private readonly AuditLogService _auditLogService;
+    private readonly AiCopilotService? _aiCopilotService;
     private readonly ILogger<AHPController> _logger;
 
     public AHPController(
         AHPService ahpService,
         AuditLogService auditLogService,
         ILogger<AHPController>? logger = null,
-        GroupAHPService? groupAhpService = null)
+        GroupAHPService? groupAhpService = null,
+        AiCopilotService? aiCopilotService = null)
     {
         _ahpService = ahpService;
         _auditLogService = auditLogService;
         _logger = logger ?? NullLogger<AHPController>.Instance;
         _groupAhpService = groupAhpService ?? new GroupAHPService(null!, new AHPCalculationService());
+        _aiCopilotService = aiCopilotService;
     }
 
 
@@ -752,5 +755,81 @@ public class AHPController : Controller
                    x =>
                        x.CriteriaId ==
                        colId);
+    }
+
+    // =========================================================
+    // AI AHP PRIORITY ELICITATION COPILOT (JSON)
+    // /EvaluationBatch/{batchId}/AHP/AiSuggest
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Route("EvaluationBatch/{batchId:int}/AHP/AiSuggest")]
+    public async Task<IActionResult> AiSuggest(
+        int batchId,
+        string? objectivePrompt,
+        CancellationToken cancellationToken = default)
+    {
+        if (batchId <= 0)
+        {
+            return BadRequest(new { message = "Invalid evaluation batch identifier." });
+        }
+
+        var model = await _ahpService.GetComparisonMatrixAsync(batchId, User.GetUserId());
+        if (model == null)
+        {
+            return NotFound(new { message = "Evaluation batch not found." });
+        }
+
+        if (string.Equals(model.Status, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(model.Status, BatchStatus.Cancelled, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "AHP matrix is locked for completed or cancelled batches." });
+        }
+
+        if (model.Criteria.Count < 2)
+        {
+            return BadRequest(new { message = "At least 2 criteria are required to suggest an AHP matrix." });
+        }
+
+        try
+        {
+            var copilot = _aiCopilotService ?? AiCopilotService.CreateOfflineDefault();
+            var suggestion = await copilot.SuggestAhpMatrixAsync(model, objectivePrompt, cancellationToken);
+
+            var userId = User.GetUserId();
+            if (userId.HasValue)
+            {
+                try
+                {
+                    await _auditLogService.LogAsync(
+                        userId.Value,
+                        AuditLogService.Actions.SuggestAiAhpMatrix,
+                        "EvaluationBatches",
+                        batchId,
+                        null,
+                        JsonSerializer.Serialize(new
+                        {
+                            suggestion.ProviderLabel,
+                            suggestion.UsedFallback,
+                            suggestion.WasRepairedForConsistency,
+                            suggestion.ProjectedCR,
+                            PairCount = suggestion.Pairs.Count
+                        }),
+                        $"Generated AI AHP priority elicitation draft (CR = {suggestion.ProjectedCR:0.0000}) for Batch #{batchId}.");
+                }
+                catch
+                {
+                    // Audit failures must not block advisory elicitation drafts.
+                }
+            }
+
+            return Ok(suggestion);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error generating AI AHP suggestion for batch {BatchId}.", batchId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { message = "Unable to generate AI AHP draft." });
+        }
     }
 }

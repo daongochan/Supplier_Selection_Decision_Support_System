@@ -653,4 +653,73 @@ public class AHPCalculationService
             ConsensusScorePercent = consensusScorePercent
         };
     }
+
+    // =========================================================
+    // PHASE 3: MULTIPLICATIVE TRANSITIVITY CYCLE DETECTION
+    // =========================================================
+
+    public List<Models.AhpTransitivityCycleViewModel> DetectTransitivityCycles(
+        double[,] matrix,
+        IReadOnlyList<(int CriteriaId, string CriteriaCode, string CriteriaName)> criteria,
+        int maxCycles = 3)
+    {
+        var n = matrix.GetLength(0);
+        if (n < 3 || criteria.Count != n)
+        {
+            return new List<Models.AhpTransitivityCycleViewModel>();
+        }
+
+        var threshold = Math.Log(2.2);
+        var findings = new List<(double Discrepancy, Models.AhpTransitivityCycleViewModel Item)>();
+
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = i + 1; j < n; j++)
+            {
+                for (var k = j + 1; k < n; k++)
+                {
+                    var aij = matrix[i, j];
+                    var ajk = matrix[j, k];
+                    var aik = matrix[i, k];
+                    if (aij <= 0 || ajk <= 0 || aik <= 0)
+                    {
+                        continue;
+                    }
+
+                    var implied = aij * ajk;
+                    var delta = Math.Abs(Math.Log(aik) - Math.Log(implied));
+                    if (delta <= threshold)
+                    {
+                        continue;
+                    }
+
+                    var ci = criteria[i];
+                    var cj = criteria[j];
+                    var ck = criteria[k];
+                    var isCircular = (aij > 1.05 && ajk > 1.05 && aik < 0.95) ||
+                                     (aij < 0.95 && ajk < 0.95 && aik > 1.05);
+
+                    var severity = delta >= Math.Log(4.5) ? "High" : "Moderate";
+                    var kindLabel = isCircular ? "Circular Triad" : "Magnitude Disproportion";
+                    var explanation = isCircular
+                        ? $"{ci.CriteriaCode} > {cj.CriteriaCode} ({aij:0.##}x) and {cj.CriteriaCode} > {ck.CriteriaCode} ({ajk:0.##}x) implies {ci.CriteriaCode} > {ck.CriteriaCode} (~{implied:0.##}x), contradicting direct judgment {aik:0.##}x."
+                        : $"Implied {ci.CriteriaCode}/{ck.CriteriaCode} ratio is ~{Math.Clamp(implied, 0.1111, 9.0):0.##}x ({aij:0.##}x * {ajk:0.##}x), whereas entered direct ratio is {aik:0.##}x.";
+
+                    findings.Add((delta, new Models.AhpTransitivityCycleViewModel
+                    {
+                        TripleLabel = $"{kindLabel}: {ci.CriteriaCode} · {cj.CriteriaCode} · {ck.CriteriaCode}",
+                        Severity = severity,
+                        LogDiscrepancy = Math.Round(delta, 3),
+                        Explanation = explanation
+                    }));
+                }
+            }
+        }
+
+        return findings
+            .OrderByDescending(f => f.Discrepancy)
+            .Take(maxCycles)
+            .Select(f => f.Item)
+            .ToList();
+    }
 }

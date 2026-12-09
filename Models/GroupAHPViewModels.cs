@@ -28,6 +28,10 @@ public class GroupAHPEvaluatorStatusViewModel
     public DateTime? SubmittedAt { get; set; }
     public double? IndividualCR { get; set; }
     public bool? IsConsistent { get; set; }
+    public double? ConsensusDivergenceIndex { get; set; }
+    public double? ExtremeJudgmentPercent { get; set; }
+    public string BiasAlertLevel { get; set; } = "Pending";
+    public string? BiasDiagnosticNote { get; set; }
 }
 
 public class GroupAHPEligibleExpertViewModel
@@ -94,6 +98,7 @@ public class GroupAHPWorkspaceViewModel
     public GroupAHPEvaluatorStatusViewModel? CurrentUserAssignment { get; set; }
     public Dictionary<string, decimal> CurrentUserValues { get; set; } = new();
     public List<AHPInconsistencySuggestionViewModel> CurrentUserSuggestions { get; set; } = new();
+    public List<AhpTransitivityCycleViewModel> CurrentUserTransitivityCycles { get; set; } = new();
     public List<GroupAHPEvaluatorStatusViewModel> Assignments { get; set; } = new();
     public List<GroupAHPEligibleExpertViewModel> EligibleExperts { get; set; } = new();
     public GroupAHPConsensusPreviewViewModel? ConsensusPreview { get; set; }

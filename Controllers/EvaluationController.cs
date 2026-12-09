@@ -18,16 +18,22 @@ public class EvaluationController : Controller
 {
     private readonly EvaluationService _evaluationService;
     private readonly AuditLogService _auditLogService;
+    private readonly AiCopilotService? _aiCopilotService;
+    private readonly RfqDocumentParser _rfqDocumentParser;
     private readonly ILogger<EvaluationController> _logger;
 
     public EvaluationController(
         EvaluationService evaluationService,
         AuditLogService auditLogService,
-        ILogger<EvaluationController>? logger = null)
+        ILogger<EvaluationController>? logger = null,
+        AiCopilotService? aiCopilotService = null,
+        RfqDocumentParser? rfqDocumentParser = null)
     {
         _evaluationService = evaluationService;
         _auditLogService = auditLogService;
         _logger = logger ?? NullLogger<EvaluationController>.Instance;
+        _aiCopilotService = aiCopilotService;
+        _rfqDocumentParser = rfqDocumentParser ?? new RfqDocumentParser();
     }
 
 
@@ -713,5 +719,112 @@ public class EvaluationController : Controller
 
 
         return lookup;
+    }
+
+
+    // =========================================================
+    // AI RFQ DOCUMENT-TO-SCORE EXTRACTION (HUMAN-IN-THE-LOOP)
+    // =========================================================
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.PurchasingStaff + "," + UserRole.Expert)]
+    [Route("EvaluationBatch/{batchId:int}/Evaluation/AiExtractRfq")]
+    public async Task<IActionResult> AiExtractRfq(
+        int batchId,
+        List<IFormFile>? files,
+        string? rawQuoteText,
+        CancellationToken cancellationToken = default)
+    {
+        if (batchId <= 0)
+        {
+            return BadRequest(new { message = "Invalid batch identifier." });
+        }
+
+        var evalModel = await _evaluationService.GetEvaluationAsync(batchId);
+        if (evalModel == null)
+        {
+            return NotFound(new { message = "Evaluation batch not found." });
+        }
+
+        if (!string.Equals(evalModel.Status, BatchStatus.Evaluating, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "AI RFQ extraction is only available while the batch is in Evaluating status." });
+        }
+
+        var safeFiles = files ?? new List<IFormFile>();
+        if (safeFiles.Count > RfqDocumentParser.MaxFilesPerRequest)
+        {
+            return BadRequest(new { message = $"You can analyze up to {RfqDocumentParser.MaxFilesPerRequest} RFQ files at a time." });
+        }
+
+        var attachments = new List<AiDocumentAttachment>();
+        try
+        {
+            foreach (var file in safeFiles)
+            {
+                if (file != null && file.Length > 0)
+                {
+                    attachments.Add(await _rfqDocumentParser.ParseFormFileAsync(file, cancellationToken));
+                }
+            }
+        }
+        catch (BusinessRuleException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+
+        if (attachments.Count == 0 && string.IsNullOrWhiteSpace(rawQuoteText))
+        {
+            return BadRequest(new { message = "Upload at least one RFQ file (.pdf, .xlsx, .docx, .csv, .txt) or paste vendor quote text." });
+        }
+
+        AiRfqExtractionResultViewModel extraction;
+        if (_aiCopilotService != null)
+        {
+            extraction = await _aiCopilotService.ExtractRfqScoresAsync(evalModel, attachments, rawQuoteText, cancellationToken);
+        }
+        else
+        {
+            var docs = new List<AiDocumentAttachment>(attachments);
+            if (!string.IsNullOrWhiteSpace(rawQuoteText))
+            {
+                docs.Add(new AiDocumentAttachment
+                {
+                    FileName = "Pasted RFQ Notes",
+                    MimeType = "text/plain",
+                    ExtractedText = rawQuoteText.Trim()
+                });
+            }
+            extraction = AiCopilotService.ExtractDeterministicRfqCandidates(evalModel, docs);
+        }
+
+        var userId = User.GetUserId();
+        if (userId.HasValue)
+        {
+            try
+            {
+                await _auditLogService.LogAsync(
+                    userId.Value,
+                    AuditLogService.Actions.ExtractAiRfqScores,
+                    "EvaluationBatches",
+                    batchId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        extraction.ProviderLabel,
+                        extraction.UsedFallback,
+                        extraction.ProcessedDocumentCount,
+                        CandidateCount = extraction.Candidates.Count
+                    }),
+                    $"Extracted {extraction.Candidates.Count} AI RFQ score candidate(s) from {extraction.ProcessedDocumentCount} source(s) for Batch #{batchId}.");
+            }
+            catch
+            {
+                // Audit log failure must not fail advisory extraction
+            }
+        }
+
+        return Ok(extraction);
     }
 }
