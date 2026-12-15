@@ -438,8 +438,13 @@ public class DemoDataVerifier
                 continue;
             }
 
-            var reportsDir = Path.Combine(_contentRootPath, "App_Data", "reports");
-            var expectedFilePath = Path.Combine(_contentRootPath, r.FilePath.Replace('/', Path.DirectorySeparatorChar));
+            var envReportsDir = Environment.GetEnvironmentVariable("DSS_DEMO_REPORTS_DIR");
+            var reportsDir = string.IsNullOrWhiteSpace(envReportsDir)
+                ? Path.Combine(_contentRootPath, "App_Data", "reports")
+                : envReportsDir;
+            var expectedFilePath = !string.IsNullOrWhiteSpace(envReportsDir)
+                ? Path.Combine(reportsDir, Path.GetFileName(r.FilePath))
+                : Path.Combine(_contentRootPath, r.FilePath.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(expectedFilePath))
             {
                 // Also check directly in reportsDir by filename

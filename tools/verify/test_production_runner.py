@@ -23,7 +23,10 @@ SERVER = os.environ.get("DSS_TEST_SQL_SERVER", r"np:\\.\pipe\sql\query" if os.na
 
 
 def run_sqlcmd(args: list[str], cwd=SCRIPTS_DIR) -> tuple[int, str]:
-    cmd = ["sqlcmd", "-S", SERVER, "-E", "-C", "-b", "-l", "15"] + args
+    sql_user = os.environ.get("DSS_TEST_SQL_USER")
+    sql_pass = os.environ.get("DSS_TEST_SQL_PASSWORD")
+    auth_args = ["-U", sql_user, "-P", sql_pass] if sql_user and sql_pass else ["-E"]
+    cmd = ["sqlcmd", "-S", SERVER] + auth_args + ["-C", "-b", "-l", "15"] + args
     res = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return res.returncode, res.stdout
 
@@ -67,10 +70,10 @@ def main() -> int:
             return 1
 
         assert "PRODUCTION DATABASE PROVISIONING COMPLETED SUCCESSFULLY." in out, "Missing completion message"
-        assert "Base tables verified: 21 tables present." in out, "Table count check failed"
+        assert "Base tables verified: 26 tables present." in out, "Table count check failed"
         assert "Views verified: 2 views present" in out, "View count check failed"
-        assert "Triggers verified: 9 business triggers present." in out, "Trigger count check failed"
-        assert "Performance indexes verified: 24 indexes present." in out, "Index count check failed"
+        assert "Triggers verified: 12 business triggers present." in out, "Trigger count check failed"
+        assert "Performance indexes verified: 27 indexes present." in out, "Index count check failed"
         assert "Clean user table verified: 0 demo users present." in out, "User count check failed"
         print("  -> Scenario a (all objects created in target DB) PASSED.")
         print("  -> Scenario e (0 demo accounts in production DB) PASSED.")

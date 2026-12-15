@@ -38,7 +38,17 @@ public partial class ApplicationDbContext : DbContext
 
     public virtual DbSet<EvaluationScore> EvaluationScores { get; set; }
 
+    public virtual DbSet<ContractAwardDelivery> ContractAwardDeliveries { get; set; }
+
     public virtual DbSet<PostContractReview> PostContractReviews { get; set; }
+
+    public virtual DbSet<WebhookOutboxMessage> WebhookOutboxMessages { get; set; }
+
+    public virtual DbSet<IntegrationApiClient> IntegrationApiClients { get; set; }
+
+    public virtual DbSet<AuthLoginAttempt> AuthLoginAttempts { get; set; }
+
+    public virtual DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
 
     public virtual DbSet<ProductGroup> ProductGroups { get; set; }
 
@@ -98,7 +108,7 @@ public partial class ApplicationDbContext : DbContext
 
         modelBuilder.Entity<AhpevaluatorAssignment>(entity =>
         {
-            entity.ToTable("AHPEvaluatorAssignments");
+            entity.ToTable("AHPEvaluatorAssignments", tb => tb.HasTrigger("TR_AHPEvaluatorAssignments_ValidateBatchState"));
 
             entity.Property(e => e.ExpertWeight).HasDefaultValue(1.0000m, "DF_AHPEvalAssign_Weight");
             entity.Property(e => e.Status).HasDefaultValue("Assigned", "DF_AHPEvalAssign_Status");
@@ -138,6 +148,8 @@ public partial class ApplicationDbContext : DbContext
 
         modelBuilder.Entity<Ahpresult>(entity =>
         {
+            entity.ToTable("AHPResults", tb => tb.HasTrigger("TR_AHPResults_ValidateBatchState"));
+
             entity.Property(e => e.CalculatedAt).HasDefaultValueSql("(sysdatetime())", "DF_AHPResults_CalculatedAt");
 
             entity.HasOne(d => d.Batch).WithOne(p => p.Ahpresult)
@@ -343,11 +355,53 @@ public partial class ApplicationDbContext : DbContext
             entity.ToView("vw_BatchRanking");
         });
 
+        modelBuilder.Entity<BatchRoundSnapshot>(entity =>
+        {
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("(sysdatetime())", "DF_BatchRoundSnapshots_CreatedAt");
+
+            entity.HasOne(d => d.Batch).WithMany(p => p.BatchRoundSnapshots)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_BatchRoundSnapshots_Batch");
+
+            entity.HasOne(d => d.Approval).WithMany(p => p.BatchRoundSnapshots)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_BatchRoundSnapshots_Approval");
+
+            entity.HasOne(d => d.CreatedByNavigation).WithMany()
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_BatchRoundSnapshots_User");
+        });
+
+        modelBuilder.Entity<ContractAwardDelivery>(entity =>
+        {
+            entity.ToTable("ContractAwardDeliveries", tb => tb.HasTrigger("TR_ContractAwardDeliveries_ValidateCompletedBatch"));
+
+            entity.Property(e => e.ConfirmedAt).HasDefaultValueSql("(sysdatetime())", "DF_ContractDeliveries_ConfirmedAt");
+            entity.Property(e => e.Status).HasDefaultValue("Confirmed", "DF_ContractDeliveries_Status");
+
+            entity.HasOne(d => d.Batch).WithMany(p => p.ContractAwardDeliveries)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_ContractDeliveries_Batch");
+
+            entity.HasOne(d => d.Approval).WithMany(p => p.ContractAwardDeliveries)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_ContractDeliveries_Approval");
+
+            entity.HasOne(d => d.Supplier).WithMany(p => p.ContractAwardDeliveries)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_ContractDeliveries_Supplier");
+
+            entity.HasOne(d => d.ConfirmedByNavigation).WithMany(p => p.ContractAwardDeliveries)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_ContractDeliveries_User");
+        });
+
         modelBuilder.Entity<PostContractReview>(entity =>
         {
             entity.ToTable(tb => tb.HasTrigger("TR_PostContractReviews_ValidateCompletedBatch"));
 
             entity.Property(e => e.ReviewedAt).HasDefaultValueSql("(sysdatetime())", "DF_PostContract_ReviewedAt");
+            entity.Property(e => e.IsVerified).HasDefaultValue(false, "DF_PostContract_IsVerified");
 
             entity.HasOne(d => d.Batch).WithMany(p => p.PostContractReviews)
                 .OnDelete(DeleteBehavior.NoAction)
@@ -357,9 +411,39 @@ public partial class ApplicationDbContext : DbContext
                 .OnDelete(DeleteBehavior.NoAction)
                 .HasConstraintName("FK_PostContractReviews_Supplier");
 
+            entity.HasOne(d => d.Delivery).WithMany(p => p.PostContractReviews)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_PostContractReviews_Delivery");
+
             entity.HasOne(d => d.ReviewedByNavigation).WithMany(p => p.PostContractReviews)
                 .OnDelete(DeleteBehavior.NoAction)
                 .HasConstraintName("FK_PostContractReviews_User");
+        });
+
+        modelBuilder.Entity<WebhookOutboxMessage>(entity =>
+        {
+            entity.Property(e => e.Status).HasDefaultValue("Pending", "DF_WebhookOutbox_Status");
+            entity.Property(e => e.AttemptCount).HasDefaultValue(0, "DF_WebhookOutbox_Attempts");
+            entity.Property(e => e.MaxAttempts).HasDefaultValue(5, "DF_WebhookOutbox_MaxAttempts");
+            entity.Property(e => e.NextAttemptAtUtc).HasDefaultValueSql("(sysutcdatetime())", "DF_WebhookOutbox_NextAttempt");
+            entity.Property(e => e.CreatedAtUtc).HasDefaultValueSql("(sysutcdatetime())", "DF_WebhookOutbox_CreatedAt");
+        });
+
+        modelBuilder.Entity<IntegrationApiClient>(entity =>
+        {
+            entity.Property(e => e.Status).HasDefaultValue("Active", "DF_IntegrationApiClients_Status");
+            entity.Property(e => e.CreatedAtUtc).HasDefaultValueSql("(sysutcdatetime())", "DF_IntegrationApiClients_CreatedAt");
+        });
+
+        modelBuilder.Entity<AuthLoginAttempt>(entity =>
+        {
+            entity.Property(e => e.FailedCount).HasDefaultValue(0, "DF_AuthLoginAttempts_Count");
+            entity.Property(e => e.UpdatedAtUtc).HasDefaultValueSql("(sysutcdatetime())", "DF_AuthLoginAttempts_UpdatedAt");
+        });
+
+        modelBuilder.Entity<DataProtectionKey>(entity =>
+        {
+            entity.Property(e => e.CreatedAtUtc).HasDefaultValueSql("(sysutcdatetime())", "DF_DataProtectionKeys_CreatedAt");
         });
 
         OnModelCreatingPartial(modelBuilder);

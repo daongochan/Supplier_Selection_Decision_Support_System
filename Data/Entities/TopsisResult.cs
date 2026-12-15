@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -31,6 +31,9 @@ public partial class TopsisResult
     public decimal ClosenessCoefficient { get; set; }
 
     public int RankNo { get; set; }
+
+    [StringLength(64)]
+    public string? InputFingerprint { get; set; }
 
     public DateTime CalculatedAt { get; set; }
 

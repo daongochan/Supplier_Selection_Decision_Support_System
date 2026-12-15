@@ -11,6 +11,7 @@ namespace SupplierSelectionDSS.Infrastructure.Webhooks;
 public class OutboundWebhookDispatcher : IWebhookDispatcher
 {
     public const string ClientName = "DssWebhooks";
+    public const int MinimumSecretLength = 16;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -39,6 +40,54 @@ public class OutboundWebhookDispatcher : IWebhookDispatcher
         return "sha256=" + Convert.ToHexStringLower(hash);
     }
 
+    public static bool TryParseHttpsEndpoint(string? rawUrl, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(rawUrl) ||
+            !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var parsed) ||
+            parsed.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
+
+    public static void ValidateEnabledConfiguration(WebhookOptions options)
+    {
+        if (options == null || !options.Enabled)
+        {
+            return;
+        }
+
+        var secret = options.SigningSecret?.Trim();
+        if (string.IsNullOrEmpty(secret) || secret.Length < MinimumSecretLength)
+        {
+            throw new InvalidOperationException(
+                $"Webhooks:SigningSecret must be configured with at least {MinimumSecretLength} characters when webhooks are enabled.");
+        }
+
+        var configuredUrls = options.EndpointUrls
+            .Where(u => !string.IsNullOrWhiteSpace(u))
+            .ToList();
+
+        if (configuredUrls.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "At least one HTTPS endpoint URL must be configured in Webhooks:EndpointUrls when webhooks are enabled.");
+        }
+
+        foreach (var rawUrl in configuredUrls)
+        {
+            if (!TryParseHttpsEndpoint(rawUrl, out _))
+            {
+                throw new InvalidOperationException(
+                    $"Webhook endpoint URL '{rawUrl.Trim()}' is invalid or insecure. Only absolute https:// URLs are permitted.");
+            }
+        }
+    }
+
     public async Task DispatchAsync(
         string eventType,
         object payload,
@@ -48,6 +97,8 @@ public class OutboundWebhookDispatcher : IWebhookDispatcher
         {
             return;
         }
+
+        ValidateEnabledConfiguration(_options);
 
         var envelope = new
         {
@@ -59,19 +110,15 @@ public class OutboundWebhookDispatcher : IWebhookDispatcher
 
         var jsonBody = JsonSerializer.Serialize(envelope, JsonOptions);
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-        var secret = _options.SigningSecret?.Trim();
-        var signature = !string.IsNullOrEmpty(secret)
-            ? ComputeHmacSha256Signature(secret, timestamp, jsonBody)
-            : null;
+        var secret = _options.SigningSecret!.Trim();
+        var signature = ComputeHmacSha256Signature(secret, timestamp, jsonBody);
 
         var client = _httpClientFactory.CreateClient(ClientName);
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 2, 30));
 
         foreach (var rawUrl in _options.EndpointUrls)
         {
-            if (string.IsNullOrWhiteSpace(rawUrl) ||
-                !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri) ||
-                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            if (!TryParseHttpsEndpoint(rawUrl, out var uri) || uri == null)
             {
                 continue;
             }
@@ -80,11 +127,9 @@ public class OutboundWebhookDispatcher : IWebhookDispatcher
             {
                 using var req = new HttpRequestMessage(HttpMethod.Post, uri);
                 req.Headers.Add("X-DSS-Event", envelope.eventType);
+                req.Headers.Add("X-DSS-Event-Id", envelope.eventId);
                 req.Headers.Add("X-DSS-Timestamp", timestamp);
-                if (!string.IsNullOrEmpty(signature))
-                {
-                    req.Headers.Add("X-DSS-Signature-256", signature);
-                }
+                req.Headers.Add("X-DSS-Signature-256", signature);
 
                 req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
                 using var resp = await client.SendAsync(req, cancellationToken);

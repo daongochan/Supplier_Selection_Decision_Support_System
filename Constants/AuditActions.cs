@@ -30,6 +30,7 @@ public static class AuditActions
     public const string ExtractAiRfqScores = "Extract AI RFQ Scores";
     public const string SuggestAiAhpMatrix = "Suggest AI AHP Matrix";
     public const string SimulateOrderAllocation = "Simulate Order Allocation";
+    public const string ConfirmContractDelivery = "Confirm Contract Delivery";
     public const string RecordPostContractReview = "Record Post-Contract Review";
     public const string ExportAuditLogs = "Export Audit Logs";
     public const string LoginSuccess = "Login Success";
@@ -65,6 +66,7 @@ public static class AuditActions
         ExtractAiRfqScores,
         SuggestAiAhpMatrix,
         SimulateOrderAllocation,
+        ConfirmContractDelivery,
         RecordPostContractReview,
         ExportAuditLogs,
         LoginSuccess,

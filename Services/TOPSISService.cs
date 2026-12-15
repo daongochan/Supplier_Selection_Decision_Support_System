@@ -16,6 +16,7 @@ public class TOPSISService
     private readonly TOPSISCalculationService _calculationService;
     private readonly SensitivityAnalysisService _sensitivityService;
     private readonly IWebhookDispatcher? _webhookDispatcher;
+    private readonly IWebhookOutboxService? _webhookOutbox;
     private readonly ILogger<TOPSISService> _logger;
 
     public TOPSISService(
@@ -23,13 +24,15 @@ public class TOPSISService
         TOPSISCalculationService calculationService,
         SensitivityAnalysisService sensitivityService,
         ILogger<TOPSISService>? logger = null,
-        IWebhookDispatcher? webhookDispatcher = null)
+        IWebhookDispatcher? webhookDispatcher = null,
+        IWebhookOutboxService? webhookOutbox = null)
     {
         _context = context;
         _calculationService = calculationService;
         _sensitivityService = sensitivityService;
         _logger = logger ?? NullLogger<TOPSISService>.Instance;
         _webhookDispatcher = webhookDispatcher;
+        _webhookOutbox = webhookOutbox;
     }
 
 
@@ -429,6 +432,12 @@ public class TOPSISService
                 .AsSplitQuery()
                 .Include(x => x.Suppliers)
                 .Include(x => x.Criteria)
+                .Include(x => x.AhppairwiseComparisons)
+                .Include(x => x.AhpevaluatorAssignments)
+                .Include(x => x.AhpevaluatorComparisons)
+                .Include(x => x.Ahpresult)
+                .Include(x => x.AhpcriteriaWeights)
+                .Include(x => x.EvaluationScores)
                 .FirstOrDefaultAsync(
                     x => x.BatchId == batchId);
 
@@ -481,6 +490,14 @@ public class TOPSISService
                 $"AHP chưa đạt tính nhất quán. " +
                 $"CR = {ahpResult.Crvalue:0.0000}. " +
                 "Hãy xem lại ma trận AHP trước khi chạy TOPSIS.");
+        }
+
+        var lineageCheck = DecisionLineageHelper.EvaluateBatch(batch);
+        if (!lineageCheck.IsAhpLineageValid)
+        {
+            throw new BusinessRuleException(
+                lineageCheck.StaleReason ??
+                "Kết quả AHP hiện tại không khớp với dữ liệu đầu vào hoặc hội đồng chuyên gia mới nhất. Vui lòng tính lại AHP trước khi chạy TOPSIS.");
         }
 
 
@@ -708,6 +725,14 @@ public class TOPSISService
                     weights,
                     criteriaTypes);
 
+        var topsisInputFingerprint = lineageCheck.ExpectedTopsisInputFingerprint;
+        if (string.IsNullOrWhiteSpace(topsisInputFingerprint))
+        {
+            var scoresFp = DecisionLineageHelper.ComputeScoresFingerprint(suppliers, criteria, scores);
+            var ahpOutputFp = lineageCheck.AhpOutputFingerprint;
+            topsisInputFingerprint = DecisionLineageHelper.ComputeTopsisInputFingerprint(scoresFp, ahpOutputFp);
+        }
+
 
         // =====================================================
         // 10. SAVE RESULT
@@ -804,6 +829,8 @@ public class TOPSISService
                 // SAVE SUPPLIER RESULTS
                 // -------------------------------------------------
 
+                var topsisCalculatedAtUtc = DateTime.UtcNow;
+
                 for (var i = 0;
                      i < supplierCount;
                      i++)
@@ -845,12 +872,24 @@ public class TOPSISService
                             RankNo =
                                 calculation.RankByIndex[i],
 
+                            InputFingerprint =
+                                topsisInputFingerprint,
+
                             CalculatedAt =
-                                DateTime.UtcNow
+                                topsisCalculatedAtUtc
                         };
 
                     _context.TopsisResults
                         .Add(result);
+                }
+
+                if (_webhookOutbox != null)
+                {
+                    await _webhookOutbox.StageInCurrentTransactionAsync(
+                        "topsis.calculated",
+                        $"batch:{batchId}:topsis:{topsisInputFingerprint}:{topsisCalculatedAtUtc:yyyyMMddHHmmssfff}",
+                        new { batchId, calculatedAtUtc = topsisCalculatedAtUtc },
+                        topsisCalculatedAtUtc);
                 }
 
                 await _context.SaveChangesAsync();
@@ -879,7 +918,7 @@ public class TOPSISService
             }
         });
 
-        if (_webhookDispatcher != null)
+        if (_webhookOutbox == null && _webhookDispatcher != null)
         {
             await _webhookDispatcher.DispatchAsync(
                 "topsis.calculated",

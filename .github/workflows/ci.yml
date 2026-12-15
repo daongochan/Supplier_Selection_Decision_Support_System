@@ -19,15 +19,23 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify database schema synchronization and safety guards
-        run: python tools/verify/verify_schema_sync.py
+        run: python3 -X utf8 tools/verify/verify_schema_sync.py
+
+      - name: Verify schema AST mutation detection tests
+        run: python3 -X utf8 tools/verify/test_schema_sync_mutations.py
 
       - name: Verify deterministic CSS bundle (no drift)
-        run: python tools/assets/bundle_css.py --check
+        run: python3 -X utf8 tools/assets/bundle_css.py --check
 
       - name: Verify localized offline typography and icons
-        run: python tools/assets/localize_fonts.py --check
+        run: python3 -X utf8 tools/assets/localize_fonts.py --check
+
+      - name: Verify MCDM Python & LP benchmarks in temp directory without overwriting baseline
+        run: python3 -X utf8 tools/verify/verify_mcdm.py --output /tmp/mcdm_ci_check.json --check tools/verify/mcdm_benchmarks.json
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
@@ -37,15 +45,19 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore SupplierSelectionDSS.slnx
 
-      - name: Build solution
+      - name: Build solution (Release)
         run: dotnet build SupplierSelectionDSS.slnx --no-restore --configuration Release
 
-      - name: Run unit, algorithmic and HTTP smoke tests
-        run: dotnet test SupplierSelectionDSS.slnx --no-build --configuration Release --verbosity normal --collect:"XPlat Code Coverage"
+      - name: Check NuGet packages for known vulnerabilities
+        run: dotnet list SupplierSelectionDSS.slnx package --vulnerable --include-transitive --no-restore
 
-      - name: Verify publish output hygiene (excludes test, docs, database, tools)
+      - name: Run unit, algorithmic, UAT and HTTP tests (with Coverage)
+        run: dotnet test SupplierSelectionDSS.slnx --no-build --configuration Release --filter "FullyQualifiedName!~LiveDemoDatabase&FullyQualifiedName!~OnPerfDatabase" --verbosity normal --collect:"XPlat Code Coverage" --logger "trx;LogFileName=unit_tests.trx"
+
+      - name: Verify publish output hygiene (excludes App_Data, test, docs, database, tools)
         run: |
-          dotnet publish SupplierSelectionDSS.csproj -c Release -o ./publish-check
+          dotnet publish SupplierSelectionDSS.csproj -c Release --no-restore -o ./publish-check
+          test ! -d ./publish-check/App_Data
           test ! -d ./publish-check/docs
           test ! -d ./publish-check/tools
           test ! -d ./publish-check/database
@@ -60,7 +72,7 @@ jobs:
           if-no-files-found: ignore
 
   sql-server-integration:
-    name: SQL Server Integration & Trigger Tests
+    name: SQL Server Integration, Migration, DR & Demo Verification
     runs-on: ubuntu-latest
 
     services:
@@ -80,24 +92,101 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure sqlcmd is on PATH
+        shell: bash
+        run: echo "/opt/mssql-tools18/bin:/opt/mssql-tools/bin" >> "$GITHUB_PATH"
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      - name: Run SQL Server integration tests
+      - name: Restore and Build solution (Release)
+        run: |
+          dotnet restore SupplierSelectionDSS.slnx
+          dotnet build SupplierSelectionDSS.slnx --no-restore --configuration Release
+
+      - name: Verify fresh production database provisioning (Run_Production.sql)
+        env:
+          DSS_TEST_SQL_SERVER: "localhost,1433"
+          DSS_TEST_SQL_USER: "sa"
+          DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
+        run: python3 -X utf8 tools/verify/test_production_runner.py
+
+      - name: Verify idempotent v1.9.0 -> v1.9.1 upgrade patch & backup restore (F08)
+        env:
+          DSS_TEST_SQL_SERVER: "localhost,1433"
+          DSS_TEST_SQL_USER: "sa"
+          DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
+          DSS_SQL_SERVER_TEMP_DIR: "/var/opt/mssql/data"
+        run: python3 -X utf8 tools/verify/test_upgrade_patch.py
+
+      - name: Verify full Disaster Recovery drill (SQL + Reports + DataProtection)
+        env:
+          DSS_TEST_SQL_SERVER: "localhost,1433"
+          DSS_TEST_SQL_USER: "sa"
+          DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
+          DSS_SQL_SERVER_TEMP_DIR: "/var/opt/mssql/data"
+        run: python3 -X utf8 tools/verify/test_dr_drill.py
+
+      - name: Run mandatory SQL Server integration tests
         env:
           DSS_TEST_CONNECTION_STRING: "Server=localhost,1433;Database=master;User Id=sa;Password=YourStrong(!)Password2026;TrustServerCertificate=True;MultipleActiveResultSets=True;Connect Timeout=30"
           DSS_REQUIRE_SQL: "1"
-        run: dotnet test SupplierSelectionDSS.slnx --filter "Category=SqlServer" --configuration Release --verbosity normal --logger "trx;LogFileName=sql_test_results.trx"
+        run: dotnet test SupplierSelectionDSS.slnx --no-build --filter "Category=SqlServer" --configuration Release --verbosity normal --logger "trx;LogFileName=sql_test_results.trx"
 
-      - name: Verify SQL integration test execution count
+      - name: Assert every mandatory SQL test executed and passed (0 failed, 0 skipped)
         shell: bash
         run: |
-          TESTS_PASSED=$(python3 -c "import xml.etree.ElementTree as ET, glob; files = glob.glob('**/sql_test_results.trx', recursive=True); root = ET.parse(files[0]).getroot(); counters = root.find('.//{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}Counters'); print(int(counters.attrib['passed']))")
-          echo "SQL tests executed and passed: $TESTS_PASSED"
-          if [ "$TESTS_PASSED" -le 0 ]; then
-            echo "ERROR: Expected at least 1 SQL test to pass, but got $TESTS_PASSED"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          files = glob.glob("**/sql_test_results.trx", recursive=True)
+          assert files, "Missing sql_test_results.trx"
+          root = ET.parse(files[0]).getroot()
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          counters = root.find(".//t:Counters", ns)
+          passed = int(counters.attrib.get("passed", 0))
+          failed = int(counters.attrib.get("failed", 0))
+          not_executed = int(counters.attrib.get("notExecuted", 0))
+          print(f"SQL TRX summary: passed={passed}, failed={failed}, notExecuted={not_executed}")
+          assert failed == 0, f"Expected 0 SQL failures, got {failed}"
+          assert not_executed == 0, f"Expected 0 skipped SQL tests, got {not_executed}"
+
+          outcomes = {
+              r.attrib["testName"]: r.attrib.get("outcome", "")
+              for r in root.findall(".//t:UnitTestResult", ns)
+          }
+          required = [
+              "SqlServer_F03_TriggersBlockChildMutations_WhenBatchIsCompletedOrCancelled_And_RowVersionDetectsConcurrentWrite",
+              "SqlServer_F10_ConcurrentAdminDemotions_NeverLeaveZeroActiveAdministrators",
+              "SqlServer_F01_DemoB03_WeightSwap_InvalidatesStaleTopsis_And_BlocksStaleApproval",
+              "SqlServer_F02_DemoB01_NonAwardedSupplierKpi_MustBeBlocked_And_PreserveRiskScore",
+              "SqlServer_F01_ConcurrentApproveAndDoubleSubmit_OnlyOneDecisionCommits_And_AuditSnapshotAreTransactional",
+              "SqlServer_F01_CommitteeAndBallotRace_DraftVsSubmitVsNoOp_SingleGroupSwitch_And_ScoreEdit",
+              "SqlServer_F06_MissingRowVersionPost_HistoricalImmutableReports_CorruptSnapshot_MissingApproval_And_Rollback",
+              "HealthReadiness_TransitionsFrom503PartialSchema_To200Ready_AfterFullSchemaApplied",
+              "SqlServer_F10_ApprovalRollback_LeavesZeroOutboxRowsAndUnchangedBatch",
+              "TwoIndependentInstances_ShareAuthSession_AtomicLockout_AndGeneratedReports",
+          ]
+          missing = [name for name in required if outcomes.get(name) != "Passed"]
+          if missing:
+              print("Missing or non-passing mandatory SQL tests:", missing)
+              sys.exit(1)
+          print(f"Verified all {len(required)} mandatory SQL integration tests passed.")
+          PY
+
+      - name: Provision, seed and verify isolated Demo database
+        env:
+          DSS_DEMO_CONNECTION_STRING: "Server=localhost,1433;Database=SupplierSelectionDSS_Demo;User Id=sa;Password=YourStrong(!)Password2026;TrustServerCertificate=True;MultipleActiveResultSets=True;Connect Timeout=30"
+          DSS_DEMO_REPORTS_DIR: "/tmp/dss_ci_demo_reports"
+        run: |
+          mkdir -p /tmp/dss_ci_demo_reports
+          (cd database/scripts && sqlcmd -S localhost,1433 -U sa -P 'YourStrong(!)Password2026' -C -b -v DatabaseName=SupplierSelectionDSS_Demo -i Run_Production.sql)
+          dotnet run --project tools/demo/DemoSeeder/DemoSeeder.csproj -c Release -- --seed --connection-string "$DSS_DEMO_CONNECTION_STRING"
+          dotnet test SupplierSelectionDSS.slnx --no-build --configuration Release --filter "FullyQualifiedName~DemoDatasetVerificationTests" --verbosity normal
+          sqlcmd -S localhost,1433 -U sa -P 'YourStrong(!)Password2026' -C -b -d SupplierSelectionDSS_Demo -i tools/demo/verify_demo.sql
+          rm -rf /tmp/dss_ci_demo_reports

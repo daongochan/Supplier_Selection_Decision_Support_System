@@ -21,6 +21,7 @@ public static class QuestPdfReportExporter
 
     public static void ExportToFile(ReportData data, string filePath)
     {
+        QuestPDF.Settings.License ??= LicenseType.Community;
         var document = BuildPdfDocument(data);
         document.GeneratePdf(filePath);
     }

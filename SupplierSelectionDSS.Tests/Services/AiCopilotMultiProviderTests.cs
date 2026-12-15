@@ -19,6 +19,7 @@ public class AiCopilotMultiProviderTests
     {
         private readonly Func<HttpRequestMessage, string, HttpResponseMessage> _responder;
 
+        public int CallCount { get; private set; }
         public string? LastRequestUrl { get; private set; }
         public string? LastRequestBody { get; private set; }
         public Dictionary<string, string> LastHeaders { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -32,6 +33,7 @@ public class AiCopilotMultiProviderTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            CallCount++;
             LastRequestUrl = request.RequestUri?.ToString();
             LastHeaders.Clear();
             foreach (var h in request.Headers)
@@ -137,6 +139,8 @@ public class AiCopilotMultiProviderTests
         var options = Options.Create(new AiCopilotOptions
         {
             Provider = "Gemini",
+            AllowExternalProviders = true,
+            AllowRawDocumentUpload = true,
             GeminiEndpoint = "https://generativelanguage.googleapis.com/v1/interactions",
             GeminiModel = "gemini-2.5-flash",
             GeminiApiKey = "test-gemini-key"
@@ -199,6 +203,8 @@ public class AiCopilotMultiProviderTests
         var options = Options.Create(new AiCopilotOptions
         {
             Provider = "OpenAiCompatible",
+            AllowExternalProviders = true,
+            EnableDecisionBrief = true,
             OpenAiCompatibleEndpoint = "http://localhost:11434/v1",
             OpenAiCompatibleModel = "qwen2.5:7b"
         });
@@ -225,6 +231,8 @@ public class AiCopilotMultiProviderTests
         var options = Options.Create(new AiCopilotOptions
         {
             Provider = "Gemini",
+            AllowExternalProviders = true,
+            EnableDecisionBrief = true,
             GeminiApiKey = "test-key"
         });
 
@@ -327,5 +335,116 @@ public class AiCopilotMultiProviderTests
             a.Should().NotBeNullOrWhiteSpace();
             a.Length.Should().BeLessThanOrEqualTo(50);
         });
+    }
+
+    [Fact]
+    public async Task DefaultOptions_WithGeminiApiKeyEnvVarSet_SendsZeroOutboundHttpRequests()
+    {
+        var prevKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+        var prevProvider = Environment.GetEnvironmentVariable("DSS_AI_PROVIDER");
+        Environment.SetEnvironmentVariable("GEMINI_API_KEY", "simulated-secret-env-key-f09");
+        Environment.SetEnvironmentVariable("DSS_AI_PROVIDER", "Gemini");
+
+        try
+        {
+            var handler = new CapturingHttpHandler((_, _) => throw new InvalidOperationException("No HTTP call expected in Offline default mode!"));
+            var defaultOptions = Options.Create(new AiCopilotOptions());
+            defaultOptions.Value.Provider.Should().Be("Offline");
+            defaultOptions.Value.AllowExternalProviders.Should().BeFalse();
+
+            var transport = new MultiProviderAiTransport(new StubHttpClientFactory(handler), defaultOptions);
+            transport.DescribeConfiguredMode().Should().Be("Built-in Analytical Copilot (Offline)");
+
+            var copilot = new AiCopilotService(transport, new AHPCalculationService());
+            var decision = CreateSampleDecisionResult();
+
+            var brief = await copilot.GenerateDecisionBriefAsync(decision);
+            var draft = await copilot.GenerateOverrideDraftAsync(decision, 2);
+
+            var evalModel = new EvaluationViewModel
+            {
+                BatchCode = "F09-OFFLINE",
+                Suppliers = { new EvaluationSupplierRowViewModel { SupplierId = 1, SupplierCode = "SUP01", SupplierName = "Alpha" } },
+                Criteria = { new EvaluationCriteriaColumnViewModel { CriteriaId = 1, CriteriaCode = "C01", CriteriaName = "Unit Price", CriteriaType = CriteriaType.Cost, Unit = "USD" } }
+            };
+            var rfq = await copilot.ExtractRfqScoresAsync(evalModel, new[]
+            {
+                new AiDocumentAttachment
+                {
+                    FileName = "secret_quote.pdf",
+                    MimeType = "application/pdf",
+                    RawBytes = Encoding.ASCII.GetBytes("%PDF-1.4 confidential quote"),
+                    ExtractedText = "SUP01 C01 120"
+                }
+            });
+
+            handler.CallCount.Should().Be(0, "Offline default & AllowExternalProviders=false must guarantee zero external HTTP calls even if GEMINI_API_KEY is set");
+            brief.ExecutiveHeadline.Should().Contain("SUP01");
+            draft.DraftJustification.Should().NotBeNullOrWhiteSpace();
+            rfq.Candidates.Should().NotBeNull();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("GEMINI_API_KEY", prevKey);
+            Environment.SetEnvironmentVariable("DSS_AI_PROVIDER", prevProvider);
+        }
+    }
+
+    [Fact]
+    public async Task ExternalProvider_EnforcesPerPurposeToggles_AndStripsRawBinaryDocumentsByDefault()
+    {
+        var handler = new CapturingHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"outputs":[{"type":"model_output","content":[{"type":"text","text":"{\"warnings\":[],\"candidates\":[]}"}]}]}""", Encoding.UTF8, "application/json")
+        });
+
+        // Allow external provider for DecisionBrief only, block RfqExtraction & block raw binary upload
+        var optsOnlyBrief = Options.Create(new AiCopilotOptions
+        {
+            Provider = "Gemini",
+            AllowExternalProviders = true,
+            EnableDecisionBrief = true,
+            EnableRfqExtraction = false,
+            AllowRawDocumentUpload = false,
+            GeminiApiKey = "test-key"
+        });
+        var t1 = new MultiProviderAiTransport(new StubHttpClientFactory(handler), optsOnlyBrief);
+        var copilot1 = new AiCopilotService(t1, new AHPCalculationService());
+
+        var evalModel = new EvaluationViewModel
+        {
+            BatchCode = "F09-RFQ",
+            Suppliers = { new EvaluationSupplierRowViewModel { SupplierId = 1, SupplierCode = "SUP01", SupplierName = "Alpha" } },
+            Criteria = { new EvaluationCriteriaColumnViewModel { CriteriaId = 1, CriteriaCode = "C01", CriteriaName = "Unit Price", CriteriaType = CriteriaType.Cost, Unit = "USD" } }
+        };
+        await copilot1.ExtractRfqScoresAsync(evalModel, new[]
+        {
+            new AiDocumentAttachment { FileName = "q.pdf", MimeType = "application/pdf", RawBytes = new byte[] { 1, 2, 3 }, ExtractedText = "SUP01 C01 99" }
+        });
+        handler.CallCount.Should().Be(0, "EnableRfqExtraction=false must keep RFQ extraction offline");
+
+        // Now enable RfqExtraction while keeping AllowRawDocumentUpload=false -> sends text only, no document base64 block
+        var optsRfqNoBinary = Options.Create(new AiCopilotOptions
+        {
+            Provider = "Gemini",
+            AllowExternalProviders = true,
+            EnableRfqExtraction = true,
+            AllowRawDocumentUpload = false,
+            GeminiApiKey = "test-key"
+        });
+        var t2 = new MultiProviderAiTransport(new StubHttpClientFactory(handler), optsRfqNoBinary);
+        var copilot2 = new AiCopilotService(t2, new AHPCalculationService());
+        await copilot2.ExtractRfqScoresAsync(evalModel, new[]
+        {
+            new AiDocumentAttachment { FileName = "q.pdf", MimeType = "application/pdf", RawBytes = new byte[] { 1, 2, 3 }, ExtractedText = "SUP01 C01 99" }
+        });
+
+        handler.CallCount.Should().Be(1);
+        using var sent = JsonDocument.Parse(handler.LastRequestBody!);
+        sent.RootElement.GetProperty("input").ValueKind.Should().Be(JsonValueKind.String, "raw binary attachment must be stripped when AllowRawDocumentUpload=false");
+
+        var scorecard = new SupplierScorecardViewModel();
+        scorecard.IsReferenceIndicatorOnly.Should().BeTrue();
+        scorecard.MethodologyDisclaimer.Should().Contain("Reference indicator only");
     }
 }

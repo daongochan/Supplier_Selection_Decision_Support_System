@@ -157,3 +157,14 @@ Tài liệu này ghi nhận số liệu đo lường hiệu năng thực tế tr
 - **Phụ thuộc bên thứ ba (CDN):** Giảm từ 2 nhà cung cấp ngoài (Google Fonts, jsDelivr) xuống **0** (100% phục vụ nội bộ).
 - **Thời gian phản hồi tài nguyên tĩnh có `?v=`:** Nhận header `Cache-Control: public, max-age=31536000, immutable`, giảm 100% thời gian tải lại trên các trang kế tiếp.
 - **Dung lượng hình ảnh:** Giảm trung bình **75,2%** nhờ chuyển đổi định dạng WebP với thẻ `<picture>`.
+
+---
+
+## 6. CẬP NHẬT v1.9.1 (F07 & THỬ TẢI GIAI ĐOẠN 3)
+
+> [!IMPORTANT]
+> Các số liệu tháng 10/2026 ở Mục 2–5 đo trên `v1.x` với 10.000 `AuditLogs` không đại diện cho SLA của `v1.9.1+` khi đã bổ sung Group AHP, Snapshot v2, `ContractAwardDeliveries`, `WebhookOutboxMessages` và 30.000 `AuditLogs`. Chỉ sử dụng làm mốc lịch sử tham khảo.
+
+- **Sửa bộ nạp hiệu năng (`tools/perf/seed_perf_data.sql` & `setup_perf_db.py`):** Nạp điểm, AHP, TOPSIS, phê duyệt và `FinalApproval` `BatchRoundSnapshots` khi các đợt mẫu đang ở trạng thái `Evaluating` rồi mới chuyển sang `Completed` để **giữ nguyên toàn bộ 12 SQL trigger**; cấu hình kết nối thống nhất qua `DSS_PERF_CONNECTION_STRING` / `DSS_TEST_SQL_SERVER`. DB kiểm chuẩn sau seed chứa **200** nhà cung cấp, **40** đợt và **30.000** `AuditLogs`.
+- **Khắc phục nút thắt bộ nhớ `AuditLogService` (F07):** Khi phân trang 30.000 `AuditLogs`, sắp xếp trực tiếp kèm 2 cột `NVARCHAR(MAX)` (`OldValue`, `NewValue`) từng gây cấp phát bộ nhớ lớn (`RESOURCE_SEMAPHORE`) trên SQL Server LocalDB. `AuditLogService.SearchAsync` và `ExportLogsAsync` đã chuyển sang truy vấn hai bước deferred-join (lọc & sắp xếp chỉ trên khóa chính `LogId`, sau đó nạp nội dung chi tiết cho đúng trang hiện tại).
+- **Tách bài đo & Thử tải:** `PerfBenchmarkRunner` dùng `[PerfFact]` (chỉ chạy khi đặt `DSS_RUN_PERF=1`; mặc định báo `Skipped` rõ ràng). Công cụ `tools/perf/run_load_test.py` cung cấp hai hồ sơ `--profile smoke` (đã chạy trên máy cô lập với `NoRedirectHandler` bắt buộc HTTP `200`: 387/387 yêu cầu hợp lệ, 0% lỗi 5xx, p95 cao nhất 1.015 ms) và `--profile reference` (25 VU / 30 phút -> 50 VU / 10 phút; **chưa nghiệm thu** do cần hạ tầng staging độc lập riêng biệt).

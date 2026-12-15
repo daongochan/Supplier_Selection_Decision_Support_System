@@ -26,4 +26,7 @@ CREATE INDEX IX_BatchRoundSnapshots_Batch       ON BatchRoundSnapshots(BatchID, 
 CREATE INDEX IX_AHPEvaluator_Batch              ON AHPEvaluatorAssignments(BatchID, Status);
 CREATE INDEX IX_AHPEvalComp_Batch_User          ON AHPEvaluatorComparisons(BatchID, UserID);
 CREATE INDEX IX_PostContractReviews_Supplier_Date ON PostContractReviews(SupplierID, ReviewedAt DESC);
+CREATE INDEX IX_ContractDeliveries_Batch_Supplier ON ContractAwardDeliveries(BatchID, SupplierID);
+CREATE INDEX IX_WebhookOutbox_Status_NextAttempt ON WebhookOutboxMessages(Status, NextAttemptAtUtc);
+CREATE INDEX IX_AuthLoginAttempts_UpdatedAt ON AuthLoginAttempts(UpdatedAtUtc);
 GO

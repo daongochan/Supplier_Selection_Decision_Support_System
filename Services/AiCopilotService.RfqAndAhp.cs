@@ -82,6 +82,7 @@ public partial class AiCopilotService
 
         var resp = await _transport.GenerateStructuredJsonAsync(new AiTransportRequest
         {
+            Purpose = "RfqExtraction",
             SystemInstruction =
                 "You are a procurement RFQ extraction engine. Extract only numeric scores explicitly present in the documents for the exact suppliers and criteria listed. Respect Rating bounds (0-10) when criterion Unit is Rating.",
             UserPrompt = promptSb.ToString(),
@@ -455,6 +456,7 @@ public partial class AiCopilotService
 
         var resp = await _transport.GenerateStructuredJsonAsync(new AiTransportRequest
         {
+            Purpose = "AhpCoach",
             SystemInstruction =
                 "You are an AHP procurement decision coach. Convert the buyer's strategic priority narrative into positive relative importance scores (range 1 to 100) for each listed criterion. Do not invent criteria codes.",
             UserPrompt = $"Procurement Goal: {prompt}\nCriteria List: {criteriaDesc}",

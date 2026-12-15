@@ -6,7 +6,21 @@ public class AiCopilotOptions
 {
     public const string SectionName = "AiCopilot";
 
-    public string Provider { get; set; } = "Auto";
+    public string Provider { get; set; } = "Offline";
+
+    public bool AllowExternalProviders { get; set; } = false;
+
+    public bool EnableDecisionBrief { get; set; } = false;
+
+    public bool EnableOverrideDraft { get; set; } = false;
+
+    public bool EnableRfqExtraction { get; set; } = false;
+
+    public bool EnableAhpCoach { get; set; } = false;
+
+    public bool AllowRawDocumentUpload { get; set; } = false;
+
+    public bool MinimizeExternalPayload { get; set; } = true;
 
     public string GeminiEndpoint { get; set; } = "https://generativelanguage.googleapis.com/v1/interactions";
 
@@ -38,6 +52,8 @@ public class AiDocumentAttachment
 
 public class AiTransportRequest
 {
+    public string Purpose { get; set; } = "General";
+
     public string SystemInstruction { get; set; } = string.Empty;
 
     public string UserPrompt { get; set; } = string.Empty;

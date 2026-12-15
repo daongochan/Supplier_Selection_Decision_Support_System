@@ -136,12 +136,18 @@ public static class Program
         services.AddScoped<BatchWorkflowReadinessService>();
         services.AddScoped<AuditLogService>();
 
+        var demoReportsDir = Environment.GetEnvironmentVariable("DSS_DEMO_REPORTS_DIR");
+        if (string.IsNullOrWhiteSpace(demoReportsDir))
+        {
+            demoReportsDir = Path.Combine(repoRoot, "App_Data", "reports");
+        }
+
         // Environment & Configuration for Reports
         services.AddSingleton<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>(new DemoHostEnvironment(repoRoot));
         var configBuilder = new ConfigurationBuilder();
         configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            { "Reports:Directory", Path.Combine(repoRoot, "App_Data", "reports") }
+            { "Reports:Directory", demoReportsDir }
         });
         services.AddSingleton<IConfiguration>(configBuilder.Build());
         services.AddScoped<ReportService>();

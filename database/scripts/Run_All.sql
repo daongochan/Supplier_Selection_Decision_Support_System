@@ -245,19 +245,22 @@ GO
 
 -- 3.2. Kết quả kiểm tra tính nhất quán AHP
 CREATE TABLE AHPResults (
-    AHPResultID   INT IDENTITY(1,1) NOT NULL,
-    BatchID       INT            NOT NULL,
-    LambdaMax     DECIMAL(10,6)  NOT NULL,
-    CIValue       DECIMAL(10,6)  NOT NULL,
-    RIValue       DECIMAL(10,6)  NOT NULL,
-    CRValue       DECIMAL(10,6)  NOT NULL,
-    IsConsistent  BIT            NOT NULL,
-    n             INT            NULL,          -- Số tiêu chí
-    CalculatedAt  DATETIME2      NOT NULL CONSTRAINT DF_AHPResults_CalculatedAt DEFAULT (SYSDATETIME()),
+    AHPResultID      INT IDENTITY(1,1) NOT NULL,
+    BatchID          INT            NOT NULL,
+    LambdaMax        DECIMAL(10,6)  NOT NULL,
+    CIValue          DECIMAL(10,6)  NOT NULL,
+    RIValue          DECIMAL(10,6)  NOT NULL,
+    CRValue          DECIMAL(10,6)  NOT NULL,
+    IsConsistent     BIT            NOT NULL,
+    n                INT            NULL,          -- Số tiêu chí
+    AhpMode          NVARCHAR(20)   NULL,
+    InputFingerprint NVARCHAR(64)   NULL,
+    CalculatedAt     DATETIME2      NOT NULL CONSTRAINT DF_AHPResults_CalculatedAt DEFAULT (SYSDATETIME()),
     CONSTRAINT PK_AHPResults PRIMARY KEY (AHPResultID),
     CONSTRAINT UQ_AHPResults_Batch UNIQUE (BatchID),
     CONSTRAINT FK_AHPResults_Batch FOREIGN KEY (BatchID) REFERENCES EvaluationBatches(BatchID),
-    CONSTRAINT CK_AHPResults_n CHECK (n IS NULL OR n > 0)
+    CONSTRAINT CK_AHPResults_n CHECK (n IS NULL OR n > 0),
+    CONSTRAINT CK_AHPResults_Mode CHECK (AhpMode IS NULL OR AhpMode IN (N'Single', N'Group'))
 );
 GO
 
@@ -349,6 +352,7 @@ CREATE TABLE TopsisResults (
     DistanceToNIS         DECIMAL(18,6)  NOT NULL,
     ClosenessCoefficient  DECIMAL(10,6)  NOT NULL,
     RankNo                INT            NOT NULL,
+    InputFingerprint      NVARCHAR(64)   NULL,
     CalculatedAt          DATETIME2      NOT NULL CONSTRAINT DF_Topsis_CalculatedAt DEFAULT (SYSDATETIME()),
     CONSTRAINT PK_TopsisResults PRIMARY KEY (ResultID),
     CONSTRAINT UQ_TopsisResult UNIQUE (BatchID, SupplierID),
@@ -419,22 +423,54 @@ GO
 CREATE TABLE BatchRoundSnapshots (
     SnapshotID          INT IDENTITY(1,1) NOT NULL,
     BatchID             INT            NOT NULL,
+    ApprovalID          INT            NULL,
     SnapshotType        NVARCHAR(50)   NOT NULL,
     SnapshotData        NVARCHAR(MAX)  NOT NULL,
     CreatedAt           DATETIME2      NOT NULL CONSTRAINT DF_BatchRoundSnapshots_CreatedAt DEFAULT (SYSDATETIME()),
     CreatedBy           INT            NULL,
     CONSTRAINT PK_BatchRoundSnapshots PRIMARY KEY (SnapshotID),
-    CONSTRAINT FK_BatchRoundSnapshots_Batch FOREIGN KEY (BatchID) REFERENCES EvaluationBatches(BatchID),
-    CONSTRAINT FK_BatchRoundSnapshots_User FOREIGN KEY (CreatedBy) REFERENCES Users(UserID)
+    CONSTRAINT FK_BatchRoundSnapshots_Batch    FOREIGN KEY (BatchID)    REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_BatchRoundSnapshots_Approval FOREIGN KEY (ApprovalID) REFERENCES Approvals(ApprovalID),
+    CONSTRAINT FK_BatchRoundSnapshots_User     FOREIGN KEY (CreatedBy)  REFERENCES Users(UserID)
 );
 GO
 
--- 5.5. Đánh giá hiệu suất thực hiện hợp đồng sau phê duyệt (Post-Contract Performance Feedback)
+-- 5.5. Xác nhận giao nhận hợp đồng thực tế sau phê duyệt (Contract Award Deliveries)
+CREATE TABLE ContractAwardDeliveries (
+    DeliveryID              INT IDENTITY(1,1) NOT NULL,
+    BatchID                 INT            NOT NULL,
+    ApprovalID              INT            NOT NULL,
+    SupplierID              INT            NOT NULL,
+    ContractReference       NVARCHAR(100)  NOT NULL,
+    DeliveryPeriod          NVARCHAR(30)   NOT NULL,
+    AwardedQuantity         DECIMAL(18,4)  NULL,
+    EvidenceSource          NVARCHAR(255)  NOT NULL,
+    SplitAwardJustification NVARCHAR(500)  NULL,
+    ConfirmedBy             INT            NOT NULL,
+    ConfirmedAt             DATETIME2      NOT NULL CONSTRAINT DF_ContractDeliveries_ConfirmedAt DEFAULT (SYSDATETIME()),
+    Status                  NVARCHAR(20)   NOT NULL CONSTRAINT DF_ContractDeliveries_Status DEFAULT (N'Confirmed'),
+    CONSTRAINT PK_ContractAwardDeliveries PRIMARY KEY (DeliveryID),
+    CONSTRAINT UQ_ContractDeliveries_Ref UNIQUE (BatchID, SupplierID, ContractReference),
+    CONSTRAINT FK_ContractDeliveries_Batch    FOREIGN KEY (BatchID)     REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_ContractDeliveries_Approval FOREIGN KEY (ApprovalID)  REFERENCES Approvals(ApprovalID),
+    CONSTRAINT FK_ContractDeliveries_Supplier FOREIGN KEY (SupplierID)  REFERENCES Suppliers(SupplierID),
+    CONSTRAINT FK_ContractDeliveries_User     FOREIGN KEY (ConfirmedBy) REFERENCES Users(UserID),
+    CONSTRAINT CK_ContractDeliveries_Qty      CHECK (AwardedQuantity IS NULL OR AwardedQuantity > 0),
+    CONSTRAINT CK_ContractDeliveries_Status   CHECK (Status IN (N'Confirmed', N'Revoked'))
+);
+GO
+
+-- 5.6. Đánh giá hiệu suất thực hiện hợp đồng sau phê duyệt (Post-Contract Performance Feedback)
 CREATE TABLE PostContractReviews (
     ReviewID                   INT IDENTITY(1,1) NOT NULL,
     BatchID                    INT            NOT NULL,
     SupplierID                 INT            NOT NULL,
+    DeliveryID                 INT            NULL,
     ReviewedBy                 INT            NULL,
+    ReviewPeriod               NVARCHAR(30)   NOT NULL,
+    EvidenceReference          NVARCHAR(255)  NULL,
+    ClientRequestId            NVARCHAR(64)   NOT NULL,
+    IsVerified                 BIT            NOT NULL CONSTRAINT DF_PostContract_IsVerified DEFAULT (0),
     OnTimeDeliveryRate         DECIMAL(5,2)   NOT NULL,
     QualityAcceptanceRate      DECIMAL(5,2)   NOT NULL,
     PriceComplianceRate        DECIMAL(5,2)   NOT NULL,
@@ -443,14 +479,76 @@ CREATE TABLE PostContractReviews (
     ReviewNotes                NVARCHAR(500)  NULL,
     ReviewedAt                 DATETIME2      NOT NULL CONSTRAINT DF_PostContract_ReviewedAt DEFAULT (SYSDATETIME()),
     CONSTRAINT PK_PostContractReviews PRIMARY KEY (ReviewID),
+    CONSTRAINT UQ_PostContract_Delivery_Period UNIQUE (DeliveryID, ReviewPeriod),
+    CONSTRAINT UQ_PostContract_RequestId       UNIQUE (ClientRequestId),
     CONSTRAINT FK_PostContractReviews_Batch    FOREIGN KEY (BatchID)    REFERENCES EvaluationBatches(BatchID),
     CONSTRAINT FK_PostContractReviews_Supplier FOREIGN KEY (SupplierID) REFERENCES Suppliers(SupplierID),
+    CONSTRAINT FK_PostContractReviews_Delivery FOREIGN KEY (DeliveryID) REFERENCES ContractAwardDeliveries(DeliveryID),
     CONSTRAINT FK_PostContractReviews_User     FOREIGN KEY (ReviewedBy) REFERENCES Users(UserID),
     CONSTRAINT CK_PostContract_OTD     CHECK (OnTimeDeliveryRate BETWEEN 0 AND 100),
     CONSTRAINT CK_PostContract_Quality CHECK (QualityAcceptanceRate BETWEEN 0 AND 100),
     CONSTRAINT CK_PostContract_Price   CHECK (PriceComplianceRate BETWEEN 0 AND 100),
     CONSTRAINT CK_PostContract_Service CHECK (ServiceResponsivenessScore BETWEEN 0 AND 10),
     CONSTRAINT CK_PostContract_Overall CHECK (OverallKpiScore BETWEEN 0 AND 100)
+);
+GO
+
+-- 5.7. Hàng đợi Webhook giao dịch bền vững (Transactional Outbox)
+CREATE TABLE WebhookOutboxMessages (
+    OutboxID         INT IDENTITY(1,1) NOT NULL,
+    EventId          NVARCHAR(64)   NOT NULL,
+    EventType        NVARCHAR(80)   NOT NULL,
+    TargetUrl        NVARCHAR(500)  NOT NULL,
+    PayloadJson      NVARCHAR(MAX)  NOT NULL,
+    Status           NVARCHAR(25)   NOT NULL CONSTRAINT DF_WebhookOutbox_Status DEFAULT (N'Pending'),
+    AttemptCount     INT            NOT NULL CONSTRAINT DF_WebhookOutbox_Attempts DEFAULT (0),
+    MaxAttempts      INT            NOT NULL CONSTRAINT DF_WebhookOutbox_MaxAttempts DEFAULT (5),
+    NextAttemptAtUtc DATETIME2      NOT NULL CONSTRAINT DF_WebhookOutbox_NextAttempt DEFAULT (SYSUTCDATETIME()),
+    CreatedAtUtc     DATETIME2      NOT NULL CONSTRAINT DF_WebhookOutbox_CreatedAt DEFAULT (SYSUTCDATETIME()),
+    DeliveredAtUtc   DATETIME2      NULL,
+    LastHttpStatus   INT            NULL,
+    LastError        NVARCHAR(500)  NULL,
+    CONSTRAINT PK_WebhookOutboxMessages PRIMARY KEY (OutboxID),
+    CONSTRAINT UQ_WebhookOutbox_Event_Target UNIQUE (EventId, TargetUrl),
+    CONSTRAINT CK_WebhookOutbox_Status CHECK (Status IN (N'Pending', N'Processing', N'Delivered', N'DeadLetter'))
+);
+GO
+
+-- 5.8. Quản lý khóa API đối tác tích hợp có phân quyền theo phạm vi (Scoped Integration Clients)
+CREATE TABLE IntegrationApiClients (
+    ClientID      INT IDENTITY(1,1) NOT NULL,
+    ClientCode    NVARCHAR(50)   NOT NULL,
+    ClientName    NVARCHAR(150)  NOT NULL,
+    ApiKeyHash    NVARCHAR(128)  NOT NULL,
+    AllowedScopes NVARCHAR(255)  NOT NULL,
+    Status        NVARCHAR(20)   NOT NULL CONSTRAINT DF_IntegrationApiClients_Status DEFAULT (N'Active'),
+    CreatedAtUtc  DATETIME2      NOT NULL CONSTRAINT DF_IntegrationApiClients_CreatedAt DEFAULT (SYSUTCDATETIME()),
+    RevokedAtUtc  DATETIME2      NULL,
+    LastUsedAtUtc DATETIME2      NULL,
+    CONSTRAINT PK_IntegrationApiClients PRIMARY KEY (ClientID),
+    CONSTRAINT UQ_IntegrationApiClients_Code UNIQUE (ClientCode),
+    CONSTRAINT CK_IntegrationApiClients_Status CHECK (Status IN (N'Active', N'Revoked'))
+);
+GO
+
+-- 5.9. Bộ đếm đăng nhập sai nguyên tử giữa nhiều máy (Multi-Instance Atomic Lockout)
+CREATE TABLE AuthLoginAttempts (
+    AttemptKey         NVARCHAR(200) NOT NULL,
+    FailedCount        INT           NOT NULL CONSTRAINT DF_AuthLoginAttempts_Count DEFAULT (0),
+    WindowStartedAtUtc DATETIME2     NOT NULL,
+    LockoutUntilUtc    DATETIME2     NULL,
+    UpdatedAtUtc       DATETIME2     NOT NULL CONSTRAINT DF_AuthLoginAttempts_UpdatedAt DEFAULT (SYSUTCDATETIME()),
+    CONSTRAINT PK_AuthLoginAttempts PRIMARY KEY (AttemptKey)
+);
+GO
+
+-- 5.10. Kho lưu khóa DataProtection dùng chung trên SQL Server
+CREATE TABLE DataProtectionKeys (
+    KeyID        INT IDENTITY(1,1) NOT NULL,
+    FriendlyName NVARCHAR(255)  NULL,
+    XmlData      NVARCHAR(MAX)  NOT NULL,
+    CreatedAtUtc DATETIME2      NOT NULL CONSTRAINT DF_DataProtectionKeys_CreatedAt DEFAULT (SYSUTCDATETIME()),
+    CONSTRAINT PK_DataProtectionKeys PRIMARY KEY (KeyID)
 );
 GO
 
@@ -733,7 +831,7 @@ BEGIN
 END;
 GO
 
--- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch đã Completed và Supplier thuộc BatchSuppliers
+-- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch Completed, Supplier thuộc BatchSuppliers, và KPI xác thực phải gắn hợp đồng đã xác nhận giao
 CREATE TRIGGER TR_PostContractReviews_ValidateCompletedBatch
 ON PostContractReviews
 AFTER INSERT, UPDATE
@@ -760,6 +858,112 @@ BEGIN
     )
     BEGIN
         RAISERROR(N'SupplierID trong PostContractReviews phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE (i.IsVerified = 1 OR i.DeliveryID IS NOT NULL)
+          AND NOT EXISTS (
+              SELECT 1 FROM ContractAwardDeliveries d
+              WHERE d.DeliveryID = i.DeliveryID
+                AND d.BatchID = i.BatchID
+                AND d.SupplierID = i.SupplierID
+                AND d.Status = N'Confirmed'
+          )
+    )
+    BEGIN
+        RAISERROR(N'KPI sau hợp đồng phải gắn với dòng xác nhận giao hợp đồng (ContractAwardDeliveries) hợp lệ của cùng đợt và nhà cung cấp.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.10. AHPResults: Chặn sửa khi Batch đã Completed hoặc Cancelled
+CREATE TRIGGER TR_AHPResults_ValidateBatchState
+ON AHPResults
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi kết quả AHP khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.11. AHPEvaluatorAssignments: Chặn sửa hội đồng khi Batch đã Completed hoặc Cancelled
+CREATE TRIGGER TR_AHPEvaluatorAssignments_ValidateBatchState
+ON AHPEvaluatorAssignments
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi phân công hội đồng AHP khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.12. ContractAwardDeliveries: Chỉ cho xác nhận giao hàng cho Batch Completed có phê duyệt cuối và Supplier hợp lệ
+CREATE TRIGGER TR_ContractAwardDeliveries_ValidateCompletedBatch
+ON ContractAwardDeliveries
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status <> N'Completed'
+    )
+    BEGIN
+        RAISERROR(N'Chỉ được xác nhận giao hợp đồng cho đợt đánh giá đã hoàn tất (Completed).', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM Approvals a
+            WHERE a.ApprovalID = i.ApprovalID
+              AND a.BatchID = i.BatchID
+              AND a.IsFinal = 1
+              AND a.Status = N'Approved'
+        )
+    )
+    BEGIN
+        RAISERROR(N'ApprovalID trong ContractAwardDeliveries phải là phê duyệt cuối (IsFinal = 1) của cùng Batch.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchSuppliers bs
+            WHERE bs.BatchID = i.BatchID AND bs.SupplierID = i.SupplierID
+        )
+    )
+    BEGIN
+        RAISERROR(N'SupplierID trong ContractAwardDeliveries phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
         ROLLBACK TRANSACTION;
         RETURN;
     END
@@ -798,6 +1002,9 @@ CREATE INDEX IX_BatchRoundSnapshots_Batch       ON BatchRoundSnapshots(BatchID, 
 CREATE INDEX IX_AHPEvaluator_Batch              ON AHPEvaluatorAssignments(BatchID, Status);
 CREATE INDEX IX_AHPEvalComp_Batch_User          ON AHPEvaluatorComparisons(BatchID, UserID);
 CREATE INDEX IX_PostContractReviews_Supplier_Date ON PostContractReviews(SupplierID, ReviewedAt DESC);
+CREATE INDEX IX_ContractDeliveries_Batch_Supplier ON ContractAwardDeliveries(BatchID, SupplierID);
+CREATE INDEX IX_WebhookOutbox_Status_NextAttempt ON WebhookOutboxMessages(Status, NextAttemptAtUtc);
+CREATE INDEX IX_AuthLoginAttempts_UpdatedAt ON AuthLoginAttempts(UpdatedAtUtc);
 GO
 
 GO

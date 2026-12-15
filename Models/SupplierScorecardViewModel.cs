@@ -60,6 +60,11 @@ public class SupplierScorecardViewModel
 
     public string RiskBand { get; set; } = "Unrated (New)";
 
+    public bool IsReferenceIndicatorOnly { get; set; } = true;
+
+    public string MethodologyDisclaimer { get; set; } =
+        "Reference indicator only (heuristic OLS/trend index on internal batch data); not a validated probability of contract default. Final supplier awards require human governance review.";
+
     public decimal? OlsTrendSlope { get; set; }
 
     public decimal? PredictedNextCloseness { get; set; }
@@ -73,6 +78,8 @@ public class SupplierScorecardViewModel
     public bool PostContractSchemaAvailable { get; set; } = true;
 
     public int PostContractReviewCount { get; set; }
+
+    public int UnverifiedPostContractReviewCount { get; set; }
 
     public decimal? AveragePostContractKpi { get; set; }
 

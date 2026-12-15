@@ -72,6 +72,18 @@ public class DecisionResultController : Controller
 
 
         // =====================================================
+        // STALE / RECONCILIATION GUARD (DISPLAY INLINE BANNER)
+        // =====================================================
+
+        if (model.NeedsReconciliation ||
+            model.IsStaleOrIncomplete ||
+            string.Equals(model.BatchStatus, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase))
+        {
+            return View(model);
+        }
+
+
+        // =====================================================
         // RE-EVALUATION IN PROGRESS
         // =====================================================
 
@@ -164,11 +176,24 @@ public class DecisionResultController : Controller
         }
         var approvedBy = userId.Value;
 
+        if (string.IsNullOrWhiteSpace(rowVersion))
+        {
+            TempData["ErrorMessage"] =
+                "Thiếu mã kiểm soát phiên bản (RowVersion). Vui lòng tải lại trang và kiểm tra lại kết quả trước khi phê duyệt.";
+
+            return RedirectToAction(
+                nameof(Index),
+                new
+                {
+                    batchId
+                });
+        }
+
 
         try
         {
             // =================================================
-            // APPROVE
+            // APPROVE (TRANSACTIONALLY WRITES APPROVAL + SNAPSHOT + AUDIT LOG)
             // =================================================
 
             var approvalId =
@@ -180,93 +205,12 @@ public class DecisionResultController : Controller
                         notes,
                         rowVersion);
 
-
-            // =================================================
-            // AUDIT LOG
-            // =================================================
-
-            try
-            {
-                var result =
-                    await _service
-                        .GetResultAsync(
-                            batchId);
-
-
-                var selectedSupplier =
-                    result?.Ranking
-                        .FirstOrDefault(
-                            x =>
-                                x.SupplierId ==
-                                supplierId);
-
-
-                var newValue =
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            ApprovalId =
-                                approvalId,
-
-                            BatchId =
-                                batchId,
-
-                            SupplierId =
-                                supplierId,
-
-                            SupplierCode =
-                                selectedSupplier?.SupplierCode,
-
-                            SupplierName =
-                                selectedSupplier?.SupplierName,
-
-                            RankNo =
-                                selectedSupplier?.RankNo,
-
-                            ClosenessCoefficient =
-                                selectedSupplier
-                                    ?.ClosenessCoefficient,
-
-                            Status =
-                                ApprovalStatus.Approved,
-
-                            IsFinal =
-                                true,
-
-                            Notes =
-                                string.IsNullOrWhiteSpace(
-                                    notes)
-                                    ? null
-                                    : notes.Trim(),
-
-                            ApprovedBy =
-                                approvedBy,
-
-                            ApprovalDate =
-                                DateTime.UtcNow
-                        });
-
-
-                await _auditLogService
-                    .LogAsync(
-                        approvedBy,
-                        AuditLogService
-                            .Actions
-                            .Approve,
-                        "Approvals",
-                        approvalId,
-                        null,
-                        newValue,
-                        $"Approve supplier " +
-                        $"{selectedSupplier?.SupplierCode ?? supplierId.ToString()} " +
-                        $"for Batch #{batchId}.");
-            }
-            catch
-            {
-                // Audit log không được làm hỏng
-                // nghiệp vụ Approve đã thành công.
-            }
-
+            _logger.LogInformation(
+                "Decision approval completed for Batch {BatchId}, ApprovalId {ApprovalId}, User {UserId}, CorrelationId {CorrelationId}.",
+                batchId,
+                approvalId,
+                approvedBy,
+                HttpContext.TraceIdentifier);
 
             TempData["SuccessMessage"] =
                 "Supplier has been approved.";
@@ -341,11 +285,24 @@ public class DecisionResultController : Controller
         }
         var approvedBy = userId.Value;
 
+        if (string.IsNullOrWhiteSpace(rowVersion))
+        {
+            TempData["ErrorMessage"] =
+                "Thiếu mã kiểm soát phiên bản (RowVersion). Vui lòng tải lại trang trước khi từ chối kết quả.";
+
+            return RedirectToAction(
+                nameof(Index),
+                new
+                {
+                    batchId
+                });
+        }
+
 
         try
         {
             // =================================================
-            // REJECT
+            // REJECT (TRANSACTIONALLY WRITES APPROVAL + AUDIT LOG)
             // =================================================
 
             var approvalId =
@@ -356,61 +313,12 @@ public class DecisionResultController : Controller
                         approvedBy,
                         rowVersion);
 
-
-            // =================================================
-            // AUDIT LOG
-            // =================================================
-
-            try
-            {
-                var newValue =
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            ApprovalId =
-                                approvalId,
-
-                            BatchId =
-                                batchId,
-
-                            Status =
-                                ApprovalStatus.Rejected,
-
-                            IsFinal =
-                                false,
-
-                            Notes =
-                                string.IsNullOrWhiteSpace(
-                                    notes)
-                                    ? null
-                                    : notes.Trim(),
-
-                            ApprovedBy =
-                                approvedBy,
-
-                            ApprovalDate =
-                                DateTime.UtcNow
-                        });
-
-
-                await _auditLogService
-                    .LogAsync(
-                        approvedBy,
-                        AuditLogService
-                            .Actions
-                            .Reject,
-                        "Approvals",
-                        approvalId,
-                        null,
-                        newValue,
-                        $"Reject decision result for Batch #{batchId}.");
-            }
-            catch
-            {
-                // Audit log không được làm hỏng
-                // nghiệp vụ Reject đã thành công.
-            }
-
+            _logger.LogInformation(
+                "Decision rejected for Batch {BatchId}, ApprovalId {ApprovalId}, User {UserId}, CorrelationId {CorrelationId}.",
+                batchId,
+                approvalId,
+                approvedBy,
+                HttpContext.TraceIdentifier);
 
             TempData["SuccessMessage"] =
                 "Selection decision has been rejected. " +
@@ -486,11 +394,24 @@ public class DecisionResultController : Controller
         }
         var approvedBy = userId.Value;
 
+        if (string.IsNullOrWhiteSpace(rowVersion))
+        {
+            TempData["ErrorMessage"] =
+                "Thiếu mã kiểm soát phiên bản (RowVersion). Vui lòng tải lại trang trước khi yêu cầu đánh giá lại.";
+
+            return RedirectToAction(
+                nameof(Index),
+                new
+                {
+                    batchId
+                });
+        }
+
 
         try
         {
             // =================================================
-            // REQUEST RE-EVALUATION
+            // REQUEST RE-EVALUATION (TRANSACTIONALLY WRITES APPROVAL + SNAPSHOT + AUDIT LOG)
             // =================================================
 
             var approvalId =
@@ -501,66 +422,24 @@ public class DecisionResultController : Controller
                         approvedBy,
                         rowVersion);
 
-
-            // =================================================
-            // AUDIT LOG
-            // =================================================
-
-            try
-            {
-                var newValue =
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            ApprovalId =
-                                approvalId,
-
-                            BatchId =
-                                batchId,
-
-                            Status =
-                                ApprovalStatus.PendingReevaluation,
-
-                            IsFinal =
-                                false,
-
-                            Notes =
-                                string.IsNullOrWhiteSpace(
-                                    notes)
-                                    ? null
-                                    : notes.Trim(),
-
-                            ApprovedBy =
-                                approvedBy,
-
-                            ApprovalDate =
-                                DateTime.UtcNow
-                        });
-
-
-                await _auditLogService
-                    .LogAsync(
-                        approvedBy,
-                        AuditLogService
-                            .Actions
-                            .Reevaluate,
-                        "Approvals",
-                        approvalId,
-                        null,
-                        newValue,
-                        $"Request re-evaluation for Batch #{batchId}. " +
-                        "Previous Evaluation, AHP, and TOPSIS data have been invalidated.");
-            }
-            catch
-            {
-                // Audit log không được làm hỏng
-                // nghiệp vụ Re-evaluate đã thành công.
-            }
-
+            _logger.LogInformation(
+                "Re-evaluation requested for Batch {BatchId}, ApprovalId {ApprovalId}, User {UserId}, CorrelationId {CorrelationId}.",
+                batchId,
+                approvalId,
+                approvedBy,
+                HttpContext.TraceIdentifier);
 
             TempData["SuccessMessage"] =
                 "Batch has been marked for re-evaluation. " +
                 "Previous Evaluation, AHP, and TOPSIS data have been invalidated.";
+
+            return RedirectToAction(
+                "Index",
+                "Evaluation",
+                new
+                {
+                    batchId
+                });
         }
         catch (
             BusinessRuleException ex)
@@ -586,8 +465,7 @@ public class DecisionResultController : Controller
 
 
         return RedirectToAction(
-            "Index",
-            "Evaluation",
+            nameof(Index),
             new
             {
                 batchId
@@ -750,26 +628,57 @@ public class DecisionResultController : Controller
         else
         {
             var rankingById = result.Ranking.ToDictionary(r => r.SupplierId);
-            request.Suppliers = request.Suppliers
-                .Where(s => rankingById.ContainsKey(s.SupplierId))
-                .Select(s =>
+            var seenIds = new HashSet<int>();
+            var invalidIds = new List<int>();
+            var duplicateIds = new List<int>();
+            var projectedSuppliers = new List<OrderAllocationSupplierInput>(request.Suppliers.Count);
+
+            foreach (var s in request.Suppliers)
+            {
+                if (!rankingById.TryGetValue(s.SupplierId, out var ranked))
                 {
-                    var ranked = rankingById[s.SupplierId];
-                    return new OrderAllocationSupplierInput
-                    {
-                        SupplierId = s.SupplierId,
-                        SupplierCode = ranked.SupplierCode,
-                        SupplierName = ranked.SupplierName,
-                        RankNo = ranked.RankNo,
-                        ClosenessCoefficient = (double)ranked.ClosenessCoefficient,
-                        UnitPrice = s.UnitPrice,
-                        LeadTimeDays = s.LeadTimeDays,
-                        MinQuantity = s.MinQuantity,
-                        MaxCapacity = s.MaxCapacity
-                    };
-                })
-                .OrderBy(s => s.RankNo)
-                .ToList();
+                    invalidIds.Add(s.SupplierId);
+                    continue;
+                }
+
+                if (!seenIds.Add(s.SupplierId))
+                {
+                    duplicateIds.Add(s.SupplierId);
+                    continue;
+                }
+
+                projectedSuppliers.Add(new OrderAllocationSupplierInput
+                {
+                    SupplierId = s.SupplierId,
+                    SupplierCode = ranked.SupplierCode,
+                    SupplierName = ranked.SupplierName,
+                    RankNo = ranked.RankNo,
+                    ClosenessCoefficient = (double)ranked.ClosenessCoefficient,
+                    UnitPrice = s.UnitPrice,
+                    HasVerifiedUnitPrice = s.HasVerifiedUnitPrice && double.IsFinite(s.UnitPrice) && s.UnitPrice > 0.0,
+                    LeadTimeDays = s.LeadTimeDays,
+                    MinQuantity = s.MinQuantity,
+                    MaxCapacity = s.MaxCapacity
+                });
+            }
+
+            if (invalidIds.Count > 0)
+            {
+                return BadRequest(new
+                {
+                    message = $"One or more supplier IDs do not belong to batch #{batchId} ranking: {string.Join(", ", invalidIds)}."
+                });
+            }
+
+            if (duplicateIds.Count > 0)
+            {
+                return BadRequest(new
+                {
+                    message = $"Duplicate supplier entries are not allowed in order allocation: {string.Join(", ", duplicateIds.Distinct())}."
+                });
+            }
+
+            request.Suppliers = projectedSuppliers.OrderBy(s => s.RankNo).ToList();
         }
 
         var allocation = solver.Solve(request);
@@ -787,6 +696,10 @@ public class DecisionResultController : Controller
                     null,
                     JsonSerializer.Serialize(new
                     {
+                        allocation.SolverStatus,
+                        allocation.IsSimulationOnly,
+                        allocation.QuantityStepUsed,
+                        allocation.QuantityUnit,
                         allocation.TotalDemand,
                         allocation.MaxSupplierSharePercent,
                         allocation.ActiveSuppliersAwarded,
@@ -794,7 +707,7 @@ public class DecisionResultController : Controller
                         allocation.TotalProcurementCost,
                         allocation.HerfindahlHirschmanIndex
                     }),
-                    $"Simulated Multi-Sourcing LP allocation ({allocation.ActiveSuppliersAwarded} supplier(s), HHI {allocation.HerfindahlHirschmanIndex:0.0}) for Batch #{batchId}.");
+                    $"Simulated Multi-Sourcing LP allocation ({allocation.SolverStatus}, step {allocation.QuantityStepUsed:0.####}, {allocation.ActiveSuppliersAwarded} supplier(s), HHI {allocation.HerfindahlHirschmanIndex:0.0}) for Batch #{batchId}.");
             }
             catch
             {
@@ -803,6 +716,70 @@ public class DecisionResultController : Controller
         }
 
         return Ok(allocation);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.Manager + "," + UserRole.PurchasingStaff)]
+    [Route("EvaluationBatch/{batchId:int}/Result/ConfirmContractDelivery")]
+    public async Task<IActionResult> ConfirmContractDelivery(
+        int batchId,
+        ContractAwardDeliveryInputModel input)
+    {
+        if (batchId <= 0)
+        {
+            return NotFound();
+        }
+
+        if (_postContractReviewService == null)
+        {
+            TempData["ErrorMessage"] = "Post-contract delivery confirmation service is unavailable.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
+        if (!ModelState.IsValid)
+        {
+            var errors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .ToList();
+            TempData["ErrorMessage"] = errors.Count > 0
+                ? string.Join(" ", errors)
+                : "Invalid contract delivery confirmation payload.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
+        var currentUserId = User.GetUserId();
+        if (!currentUserId.HasValue)
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            var delivery = await _postContractReviewService.ConfirmContractDeliveryAsync(
+                batchId,
+                input,
+                currentUserId.Value);
+
+            _logger.LogInformation(
+                "Confirmed contract delivery {DeliveryId} ({ContractRef}) for Batch {BatchId}, Supplier {SupplierCode}, CorrelationId {CorrelationId}.",
+                delivery.DeliveryId,
+                delivery.ContractReference,
+                batchId,
+                delivery.SupplierCode,
+                HttpContext.TraceIdentifier);
+
+            TempData["SuccessMessage"] =
+                $"Confirmed contract delivery '{delivery.ContractReference}' ({delivery.DeliveryPeriod}) for {delivery.SupplierCode}.";
+        }
+        catch (BusinessRuleException ex)
+        {
+            TempData["ErrorMessage"] = ex.Message;
+        }
+
+        return RedirectToAction(nameof(Index), new { batchId });
     }
 
     [HttpPost]
@@ -824,37 +801,34 @@ public class DecisionResultController : Controller
             return RedirectToAction(nameof(Index), new { batchId });
         }
 
+        if (!ModelState.IsValid)
+        {
+            var errors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .ToList();
+            TempData["ErrorMessage"] = errors.Count > 0
+                ? string.Join(" ", errors)
+                : "Invalid post-contract KPI input.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
         var currentUserId = User.GetUserId();
         try
         {
             var review = await _postContractReviewService.RecordReviewAsync(batchId, input, currentUserId);
-            try
-            {
-                await _auditLogService.LogAsync(
-                    currentUserId,
-                    AuditLogService.Actions.RecordPostContractReview,
-                    "PostContractReviews",
-                    review.ReviewId,
-                    null,
-                    JsonSerializer.Serialize(new
-                    {
-                        review.BatchId,
-                        review.SupplierCode,
-                        review.OnTimeDeliveryRate,
-                        review.QualityAcceptanceRate,
-                        review.PriceComplianceRate,
-                        review.ServiceResponsivenessScore,
-                        review.OverallKpiScore
-                    }),
-                    $"Recorded post-contract KPI review for {review.SupplierCode} in Batch #{batchId} (Overall KPI: {review.OverallKpiScore:0.00}).");
-            }
-            catch
-            {
-                // Non-fatal audit logging failure
-            }
+
+            _logger.LogInformation(
+                "Recorded verified post-contract KPI {ReviewId} for Delivery {DeliveryId} ({Period}), Batch {BatchId}, CorrelationId {CorrelationId}.",
+                review.ReviewId,
+                review.DeliveryId,
+                review.ReviewPeriod,
+                batchId,
+                HttpContext.TraceIdentifier);
 
             TempData["SuccessMessage"] =
-                $"Recorded post-contract KPI feedback for {review.SupplierCode} ({review.OverallKpiScore:0.00}/100 overall KPI).";
+                $"Recorded verified post-contract KPI for {review.SupplierCode} ({review.ReviewPeriod}: {review.OverallKpiScore:0.00}/100).";
         }
         catch (BusinessRuleException ex)
         {

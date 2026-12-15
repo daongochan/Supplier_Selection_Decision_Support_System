@@ -95,6 +95,12 @@ public class DemoDataSeeder
 
         if (demoBatchIds.Count > 0)
         {
+            var postReviews = await context.PostContractReviews.Where(p => demoBatchIds.Contains(p.BatchId)).ToListAsync();
+            context.PostContractReviews.RemoveRange(postReviews);
+
+            var deliveries = await context.ContractAwardDeliveries.Where(d => demoBatchIds.Contains(d.BatchId)).ToListAsync();
+            context.ContractAwardDeliveries.RemoveRange(deliveries);
+
             var reports = await context.Reports.Where(r => demoBatchIds.Contains(r.BatchId)).ToListAsync();
             context.Reports.RemoveRange(reports);
 
@@ -115,6 +121,12 @@ public class DemoDataSeeder
 
             var ahpResults = await context.Ahpresults.Where(r => demoBatchIds.Contains(r.BatchId)).ToListAsync();
             context.Ahpresults.RemoveRange(ahpResults);
+
+            var ahpEvalComps = await context.AhpevaluatorComparisons.Where(c => demoBatchIds.Contains(c.BatchId)).ToListAsync();
+            context.AhpevaluatorComparisons.RemoveRange(ahpEvalComps);
+
+            var ahpEvalAssigns = await context.AhpevaluatorAssignments.Where(a => demoBatchIds.Contains(a.BatchId)).ToListAsync();
+            context.AhpevaluatorAssignments.RemoveRange(ahpEvalAssigns);
 
             var ahpComparisons = await context.AhppairwiseComparisons.Where(c => demoBatchIds.Contains(c.BatchId)).ToListAsync();
             context.AhppairwiseComparisons.RemoveRange(ahpComparisons);

@@ -1,10 +1,8 @@
 /* =====================================================================
    SUPPLIER SELECTION DSS - BENCHMARK SEED DATA (PERFORMANCE TESTING ONLY)
-   Database target: SupplierSelectionDSS_Perf
+   Execution context is set by caller (e.g. sqlcmd -d <target_perf_db>)
+   Triggers remain ENABLED throughout seeding.
    ===================================================================== */
-
-USE SupplierSelectionDSS_Perf;
-GO
 
 SET NOCOUNT ON;
 
@@ -37,12 +35,12 @@ BEGIN
 END
 GO
 
--- 3. Sinh 196 Nhà cung cấp mới (để tổng cộng đạt 200 nhà cung cấp SUP001 -> SUP200)
+-- 3. Sinh thêm Nhà cung cấp để tổng cộng đạt 200 nhà cung cấp (SUP001 -> SUP200)
 DECLARE @CurSuppliers INT = (SELECT COUNT(*) FROM Suppliers);
 IF @CurSuppliers < 200
 BEGIN
     DECLARE @sIndex INT = 5;
-    WHILE @sIndex <= 200
+    WHILE (SELECT COUNT(*) FROM Suppliers) < 200 AND @sIndex <= 400
     BEGIN
         DECLARE @sCode NVARCHAR(20) = N'SUP' + RIGHT('000' + CAST(@sIndex AS VARCHAR(10)), 3);
         DECLARE @sName NVARCHAR(200) = N'Công ty Cổ phần / TNHH Công nghiệp ' + CAST(@sIndex AS NVARCHAR(10));
@@ -66,20 +64,21 @@ BEGIN
 END
 GO
 
--- 4. Liên kết SupplierGroups (mỗi nhà cung cấp vào 1-2 nhóm hàng)
+-- 4. Liên kết SupplierGroups
 INSERT INTO SupplierGroups (SupplierID, GroupID)
 SELECT s.SupplierID, g.GroupID
 FROM Suppliers s
 CROSS JOIN ProductGroups g
-WHERE g.GroupID = ((s.SupplierID % 10) + 1)
+WHERE g.GroupID = ((s.SupplierID % (SELECT COUNT(*) FROM ProductGroups)) + 1)
   AND NOT EXISTS (
-      SELECT 1 FROM SupplierGroups sg 
+      SELECT 1 FROM SupplierGroups sg
       WHERE sg.SupplierID = s.SupplierID AND sg.GroupID = g.GroupID
   );
 GO
 
--- 5. Sinh 40 Đợt đánh giá (EvaluationBatches) trải dài 6 tháng qua
--- Trạng thái: 15 Completed, 15 Evaluating, 6 Draft, 4 Cancelled
+-- 5. Sinh 40 Đợt đánh giá (EB01..EB40) trải dài 6 tháng qua
+-- QUAN TRỌNG (F07): EB01..EB15 ban đầu ở trạng thái 'Evaluating' để tuân thủ trigger khi nạp Scores/AHP/TOPSIS,
+-- rồi mới chốt Approvals + BatchRoundSnapshots và chuyển sang 'Completed'.
 DECLARE @CurBatches INT = (SELECT COUNT(*) FROM EvaluationBatches);
 IF @CurBatches < 40
 BEGIN
@@ -90,25 +89,26 @@ BEGIN
     BEGIN
         DECLARE @bCode NVARCHAR(20) = N'EB' + RIGHT('00' + CAST(@bIndex AS VARCHAR(10)), 2);
         DECLARE @bName NVARCHAR(200) = N'Đợt đánh giá định kỳ ' + @bCode;
-        DECLARE @bGroup INT = ((@bIndex % 10) + 1);
+        DECLARE @bGroup INT = (
+            SELECT GroupID FROM (
+                SELECT GroupID, ROW_NUMBER() OVER (ORDER BY GroupID) AS rn FROM ProductGroups
+            ) g WHERE g.rn = ((@bIndex - 1) % (SELECT COUNT(*) FROM ProductGroups)) + 1
+        );
         DECLARE @bStatus NVARCHAR(20);
         DECLARE @monthOffset INT;
         DECLARE @createdAt DATETIME2;
-        DECLARE @completedAt DATETIME2 = NULL;
         DECLARE @cancelledAt DATETIME2 = NULL;
 
         IF @bIndex <= 15
         BEGIN
-            SET @bStatus = N'Completed';
-            -- Trải đều 5 tháng trước đến tháng trước (3 batch mỗi tháng)
+            -- Seed as Evaluating first so triggers allow EvaluationScores, AHP, TOPSIS without disabling triggers
+            SET @bStatus = N'Evaluating';
             SET @monthOffset = -5 + ((@bIndex - 1) / 3);
             SET @createdAt = DATEADD(DAY, (@bIndex % 25) + 1, DATEADD(MONTH, @monthOffset, @baseDate));
-            SET @completedAt = DATEADD(DAY, 7, @createdAt);
         END
         ELSE IF @bIndex <= 30
         BEGIN
             SET @bStatus = N'Evaluating';
-            -- Tháng gần nhất hoặc tháng hiện tại
             SET @monthOffset = -1 + ((@bIndex - 16) / 8);
             SET @createdAt = DATEADD(DAY, ((@bIndex - 15) * 2) % 28 + 1, DATEADD(MONTH, @monthOffset, @baseDate));
         END
@@ -128,12 +128,12 @@ BEGIN
 
         IF NOT EXISTS (SELECT 1 FROM EvaluationBatches WHERE BatchCode = @bCode)
         BEGIN
-            INSERT INTO EvaluationBatches 
+            INSERT INTO EvaluationBatches
             (BatchCode, BatchName, Description, GroupID, StartDate, EndDate, Status, CreatedBy, CreatedAt, CompletedAt, CancelledAt)
-            VALUES 
-            (@bCode, @bName, N'Dữ liệu giả lập đo kiểm hiệu năng Round 3', @bGroup, 
+            VALUES
+            (@bCode, @bName, N'Dữ liệu giả lập đo kiểm hiệu năng Round 3', @bGroup,
              CAST(@createdAt AS DATE), CAST(DATEADD(DAY, 14, @createdAt) AS DATE),
-             @bStatus, 2, @createdAt, @completedAt, @cancelledAt);
+             @bStatus, 2, @createdAt, NULL, @cancelledAt);
         END
 
         SET @bIndex = @bIndex + 1;
@@ -142,14 +142,15 @@ END
 GO
 
 -- 6. Gán BatchCriteria và BatchSuppliers cho mỗi Batch
--- Mỗi batch có 6-8 tiêu chí và 6-12 nhà cung cấp
 INSERT INTO BatchCriteria (BatchID, CriteriaID)
 SELECT b.BatchID, c.CriteriaID
 FROM EvaluationBatches b
-CROSS JOIN Criteria c
-WHERE c.CriteriaID <= (6 + (b.BatchID % 5)) -- từ 6 đến 10 tiêu chí
+CROSS JOIN (
+    SELECT CriteriaID, ROW_NUMBER() OVER (ORDER BY CriteriaID) AS rn FROM Criteria
+) c
+WHERE c.rn <= (6 + (b.BatchID % 5))
   AND NOT EXISTS (
-      SELECT 1 FROM BatchCriteria bc 
+      SELECT 1 FROM BatchCriteria bc
       WHERE bc.BatchID = b.BatchID AND bc.CriteriaID = c.CriteriaID
   );
 GO
@@ -163,30 +164,29 @@ WHERE s.Status = N'Active'
   AND s.SupplierID <= 150
   AND (s.SupplierID % 5) = (b.BatchID % 5)
   AND NOT EXISTS (
-      SELECT 1 FROM BatchSuppliers bs 
+      SELECT 1 FROM BatchSuppliers bs
       WHERE bs.BatchID = b.BatchID AND bs.SupplierID = s.SupplierID
   );
 GO
 
--- Đảm bảo mỗi batch có ít nhất 5 nhà cung cấp
+-- Đảm bảo mỗi batch có ít nhất 6 nhà cung cấp
 INSERT INTO BatchSuppliers (BatchID, SupplierID)
 SELECT b.BatchID, s.SupplierID
 FROM EvaluationBatches b
-CROSS JOIN (SELECT TOP 6 SupplierID FROM Suppliers WHERE Status = N'Active') s
+CROSS JOIN (SELECT TOP 6 SupplierID FROM Suppliers WHERE Status = N'Active' ORDER BY SupplierID) s
 WHERE NOT EXISTS (
     SELECT 1 FROM BatchSuppliers bs WHERE bs.BatchID = b.BatchID AND bs.SupplierID = s.SupplierID
 );
 GO
 
--- 7. Sinh EvaluationScores cho các Batch Completed (1..15) và Evaluating có điểm (16..25)
+-- 7. Sinh EvaluationScores cho EB01..EB25 khi tất cả đang ở trạng thái 'Evaluating'
 INSERT INTO EvaluationScores (BatchID, SupplierID, CriteriaID, ScoreValue, EvaluatedBy, EvaluatedAt)
-SELECT 
+SELECT
     bs.BatchID,
     bs.SupplierID,
     bc.CriteriaID,
-    -- Giả lập điểm hợp lý: điểm thang 10 hoặc đơn vị khác
     CAST(
-        CASE 
+        CASE
             WHEN c.Unit = N'Điểm' THEN 5.0 + ((bs.SupplierID * 7 + bc.CriteriaID * 3) % 45) / 10.0
             WHEN c.Unit = N'VND' THEN 100000.0 + ((bs.SupplierID * 1000 + bc.CriteriaID * 500) % 50000)
             WHEN c.Unit = N'Ngày' THEN 3.0 + ((bs.SupplierID + bc.CriteriaID) % 15)
@@ -200,31 +200,30 @@ FROM EvaluationBatches b
 JOIN BatchSuppliers bs ON bs.BatchID = b.BatchID
 JOIN BatchCriteria bc ON bc.BatchID = b.BatchID
 JOIN Criteria c ON c.CriteriaID = bc.CriteriaID
-WHERE b.Status IN (N'Completed', N'Evaluating')
-  AND b.BatchID <= 25
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB25'
+  AND b.Status = N'Evaluating'
   AND NOT EXISTS (
-      SELECT 1 FROM EvaluationScores es 
+      SELECT 1 FROM EvaluationScores es
       WHERE es.BatchID = bs.BatchID AND es.SupplierID = bs.SupplierID AND es.CriteriaID = bc.CriteriaID
   );
 GO
 
--- 8. Sinh AHP Pairwise Comparisons, Weights, và AHPResults cho Batches 1..25
--- AHP so sánh chéo giữa các criteria trong BatchCriteria
+-- 8. Sinh AHP Pairwise Comparisons, AHPResults, và AHPCriteriaWeights cho EB01..EB25
 INSERT INTO AHPPairwiseComparisons (BatchID, CriteriaRowID, CriteriaColID, ComparisonValue, EvaluatedBy, EvaluatedAt)
-SELECT 
+SELECT
     bc1.BatchID,
     bc1.CriteriaID AS CriteriaRowID,
     bc2.CriteriaID AS CriteriaColID,
     CAST(
-        CASE 
+        CASE
             WHEN bc1.CriteriaID = bc2.CriteriaID THEN 1.0
-            WHEN bc1.CriteriaID < bc2.CriteriaID THEN 
+            WHEN bc1.CriteriaID < bc2.CriteriaID THEN
                 CASE ((bc1.CriteriaID + bc2.CriteriaID) % 3)
                     WHEN 0 THEN 2.0
                     WHEN 1 THEN 3.0
                     ELSE 1.0
                 END
-            ELSE 
+            ELSE
                 1.0 / CASE ((bc1.CriteriaID + bc2.CriteriaID) % 3)
                     WHEN 0 THEN 2.0
                     WHEN 1 THEN 3.0
@@ -237,76 +236,75 @@ SELECT
 FROM BatchCriteria bc1
 JOIN BatchCriteria bc2 ON bc1.BatchID = bc2.BatchID
 JOIN EvaluationBatches b ON b.BatchID = bc1.BatchID
-WHERE b.Status IN (N'Completed', N'Evaluating')
-  AND b.BatchID <= 25
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB25'
+  AND b.Status = N'Evaluating'
   AND NOT EXISTS (
-      SELECT 1 FROM AHPPairwiseComparisons ahp 
+      SELECT 1 FROM AHPPairwiseComparisons ahp
       WHERE ahp.BatchID = bc1.BatchID AND ahp.CriteriaRowID = bc1.CriteriaID AND ahp.CriteriaColID = bc2.CriteriaID
   );
 GO
 
--- AHPResults
 INSERT INTO AHPResults (BatchID, LambdaMax, CIValue, RIValue, CRValue, IsConsistent, n, CalculatedAt)
-SELECT 
+SELECT
     b.BatchID,
-    6.250000,
-    0.050000,
+    CAST(bcCount.Cnt AS DECIMAL(10,6)) + 0.150000,
+    0.030000,
     1.240000,
-    0.040322,
+    0.024193,
     1,
-    (SELECT COUNT(*) FROM BatchCriteria bc WHERE bc.BatchID = b.BatchID),
+    bcCount.Cnt,
     b.CreatedAt
 FROM EvaluationBatches b
-WHERE b.Status IN (N'Completed', N'Evaluating')
-  AND b.BatchID <= 25
+CROSS APPLY (SELECT COUNT(*) AS Cnt FROM BatchCriteria bc WHERE bc.BatchID = b.BatchID) bcCount
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB25'
+  AND b.Status = N'Evaluating'
   AND NOT EXISTS (SELECT 1 FROM AHPResults ar WHERE ar.BatchID = b.BatchID);
 GO
 
--- AHPCriteriaWeights (chuẩn hoá trọng số đều hoặc xấp xỉ)
 INSERT INTO AHPCriteriaWeights (BatchID, CriteriaID, WeightValue)
-SELECT 
+SELECT
     bc.BatchID,
     bc.CriteriaID,
     CAST(1.0 / (SELECT COUNT(*) FROM BatchCriteria sub WHERE sub.BatchID = bc.BatchID) AS DECIMAL(10,6))
 FROM BatchCriteria bc
 JOIN EvaluationBatches b ON b.BatchID = bc.BatchID
-WHERE b.Status IN (N'Completed', N'Evaluating')
-  AND b.BatchID <= 25
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB25'
+  AND b.Status = N'Evaluating'
   AND NOT EXISTS (
-      SELECT 1 FROM AHPCriteriaWeights w 
+      SELECT 1 FROM AHPCriteriaWeights w
       WHERE w.BatchID = bc.BatchID AND w.CriteriaID = bc.CriteriaID
   );
 GO
 
--- 9. Sinh TopsisIdealSolutions và TopsisResults cho Batches 1..20
+-- 9. Sinh TopsisIdealSolutions và TopsisResults cho EB01..EB20 (đang ở trạng thái 'Evaluating')
 INSERT INTO TopsisIdealSolutions (BatchID, CriteriaID, PISValue, NISValue)
-SELECT 
+SELECT
     bc.BatchID,
     bc.CriteriaID,
     0.350000,
     0.050000
 FROM BatchCriteria bc
 JOIN EvaluationBatches b ON b.BatchID = bc.BatchID
-WHERE b.BatchID <= 20
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB20'
+  AND b.Status = N'Evaluating'
   AND NOT EXISTS (
-      SELECT 1 FROM TopsisIdealSolutions tis 
+      SELECT 1 FROM TopsisIdealSolutions tis
       WHERE tis.BatchID = bc.BatchID AND tis.CriteriaID = bc.CriteriaID
   );
 GO
 
--- TopsisResults: Xếp hạng cho từng Supplier trong Batch
 ;WITH RankedSuppliers AS (
-    SELECT 
+    SELECT
         bs.BatchID,
         bs.SupplierID,
-        ROW_NUMBER() OVER (PARTITION BY bs.BatchID ORDER BY bs.SupplierID) AS RankNo,
-        COUNT(*) OVER (PARTITION BY bs.BatchID) AS TotalSuppliersInBatch
+        ROW_NUMBER() OVER (PARTITION BY bs.BatchID ORDER BY bs.SupplierID) AS RankNo
     FROM BatchSuppliers bs
     JOIN EvaluationBatches b ON b.BatchID = bs.BatchID
-    WHERE b.BatchID <= 20
+    WHERE b.BatchCode BETWEEN N'EB01' AND N'EB20'
+      AND b.Status = N'Evaluating'
 )
 INSERT INTO TopsisResults (BatchID, SupplierID, DistanceToPIS, DistanceToNIS, ClosenessCoefficient, RankNo, CalculatedAt)
-SELECT 
+SELECT
     rs.BatchID,
     rs.SupplierID,
     CAST(0.100000 + (rs.RankNo * 0.01) AS DECIMAL(18,6)),
@@ -317,58 +315,186 @@ SELECT
 FROM RankedSuppliers rs
 JOIN EvaluationBatches b ON b.BatchID = rs.BatchID
 WHERE NOT EXISTS (
-    SELECT 1 FROM TopsisResults tr 
+    SELECT 1 FROM TopsisResults tr
     WHERE tr.BatchID = rs.BatchID AND tr.SupplierID = rs.SupplierID
 );
 GO
 
--- 10. Approvals cho Completed Batches (1..15)
+-- 10. Chốt Approvals & FinalApproval BatchRoundSnapshots (F06) cho EB01..EB15, rồi chuyển Status -> 'Completed'
 INSERT INTO Approvals (BatchID, SelectedSupplierID, ApprovedBy, ApprovalDate, Notes, Status, IsFinal)
-SELECT 
+SELECT
     b.BatchID,
-    (SELECT TOP 1 tr.SupplierID FROM TopsisResults tr WHERE tr.BatchID = b.BatchID AND tr.RankNo = 1),
+    winner.SupplierID,
     4 AS ApprovedBy,
-    b.CompletedAt,
+    DATEADD(DAY, 7, b.CreatedAt),
     N'Phê duyệt nhà cung cấp hạng 1 theo khuyến nghị hệ thống DSS.',
     N'Approved',
     1
 FROM EvaluationBatches b
-WHERE b.Status = N'Completed'
-  AND NOT EXISTS (SELECT 1 FROM Approvals app WHERE app.BatchID = b.BatchID);
+OUTER APPLY (
+    SELECT TOP 1 tr.SupplierID
+    FROM TopsisResults tr
+    WHERE tr.BatchID = b.BatchID AND tr.RankNo = 1
+    ORDER BY tr.SupplierID
+) winner
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB15'
+  AND NOT EXISTS (SELECT 1 FROM Approvals app WHERE app.BatchID = b.BatchID AND app.IsFinal = 1);
 GO
 
--- 11. Reports cho Completed Batches (1..15)
+INSERT INTO BatchRoundSnapshots (BatchID, ApprovalID, SnapshotType, SnapshotData, CreatedBy, CreatedAt)
+SELECT
+    b.BatchID,
+    app.ApprovalID,
+    N'FinalApproval' AS SnapshotType,
+    (
+        SELECT
+            2 AS SchemaVersion,
+            b.BatchID AS BatchId,
+            b.BatchCode AS BatchCode,
+            b.BatchName AS BatchName,
+            pg.GroupCode AS GroupCode,
+            pg.GroupName AS GroupName,
+            1 AS RoundNumber,
+            N'FinalApproval' AS SnapshotType,
+            N'AHP-RGMM-v1+TOPSIS-EuclideanL2-v1' AS MethodVersion,
+            app.ApprovalID AS ApprovalId,
+            app.SelectedSupplierID AS SelectedSupplierId,
+            selSup.SupplierCode AS SelectedSupplierCode,
+            selSup.SupplierName AS SelectedSupplierName,
+            app.ApprovedBy AS ApprovedBy,
+            mgr.FullName AS ActorName,
+            mgr.Username AS ActorUsername,
+            mgr.Role AS ActorRole,
+            app.ApprovalDate AS ApprovedAt,
+            app.ApprovalDate AS DecidedAtUtc,
+            app.Notes AS Notes,
+            N'Single' AS AhpMode,
+            JSON_QUERY((
+                SELECT s.SupplierID AS SupplierId, s.SupplierCode AS SupplierCode, s.SupplierName AS SupplierName
+                FROM BatchSuppliers bs
+                JOIN Suppliers s ON s.SupplierID = bs.SupplierID
+                WHERE bs.BatchID = b.BatchID
+                ORDER BY s.SupplierID
+                FOR JSON PATH
+            )) AS Suppliers,
+            JSON_QUERY((
+                SELECT c.CriteriaID AS CriteriaId, c.CriteriaCode AS CriteriaCode, c.CriteriaName AS CriteriaName, c.CriteriaType AS CriteriaType, c.Unit AS Unit
+                FROM BatchCriteria bc
+                JOIN Criteria c ON c.CriteriaID = bc.CriteriaID
+                WHERE bc.BatchID = b.BatchID
+                ORDER BY c.CriteriaID
+                FOR JSON PATH
+            )) AS Criteria,
+            JSON_QUERY((
+                SELECT es.SupplierID AS SupplierId, s.SupplierCode AS SupplierCode, s.SupplierName AS SupplierName,
+                       es.CriteriaID AS CriteriaId, c.CriteriaCode AS CriteriaCode, c.CriteriaName AS CriteriaName,
+                       es.ScoreValue AS ScoreValue
+                FROM EvaluationScores es
+                JOIN Suppliers s ON s.SupplierID = es.SupplierID
+                JOIN Criteria c ON c.CriteriaID = es.CriteriaID
+                WHERE es.BatchID = b.BatchID
+                ORDER BY es.SupplierID, es.CriteriaID
+                FOR JSON PATH
+            )) AS EvaluationScores,
+            JSON_QUERY((
+                SELECT ac.CriteriaRowID AS CriteriaRowId, cr.CriteriaCode AS CriteriaRowCode,
+                       ac.CriteriaColID AS CriteriaColId, cc.CriteriaCode AS CriteriaColCode,
+                       ac.ComparisonValue AS ComparisonValue
+                FROM AHPPairwiseComparisons ac
+                JOIN Criteria cr ON cr.CriteriaID = ac.CriteriaRowID
+                JOIN Criteria cc ON cc.CriteriaID = ac.CriteriaColID
+                WHERE ac.BatchID = b.BatchID
+                FOR JSON PATH
+            )) AS AhpComparisons,
+            JSON_QUERY((
+                SELECT ar.LambdaMax, ar.CIValue AS Civalue, ar.RIValue AS Rivalue, ar.CRValue AS Crvalue, ar.IsConsistent, ar.n AS N
+                FROM AHPResults ar
+                WHERE ar.BatchID = b.BatchID
+                FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+            )) AS AhpResult,
+            JSON_QUERY((
+                SELECT w.CriteriaID AS CriteriaId, c.CriteriaCode AS CriteriaCode, c.CriteriaName AS CriteriaName, w.WeightValue AS WeightValue
+                FROM AHPCriteriaWeights w
+                JOIN Criteria c ON c.CriteriaID = w.CriteriaID
+                WHERE w.BatchID = b.BatchID
+                ORDER BY w.CriteriaID
+                FOR JSON PATH
+            )) AS AhpWeights,
+            JSON_QUERY((
+                SELECT tis.CriteriaID AS CriteriaId, c.CriteriaCode AS CriteriaCode, c.CriteriaName AS CriteriaName,
+                       c.CriteriaType AS CriteriaType, c.Unit AS Unit,
+                       tis.PISValue AS Pisvalue, tis.NISValue AS Nisvalue
+                FROM TopsisIdealSolutions tis
+                JOIN Criteria c ON c.CriteriaID = tis.CriteriaID
+                WHERE tis.BatchID = b.BatchID
+                ORDER BY tis.CriteriaID
+                FOR JSON PATH
+            )) AS TopsisIdeals,
+            JSON_QUERY((
+                SELECT tr.SupplierID AS SupplierId, s.SupplierCode AS SupplierCode, s.SupplierName AS SupplierName,
+                       tr.DistanceToPIS AS DistanceToPis, tr.DistanceToNIS AS DistanceToNis,
+                       tr.ClosenessCoefficient AS ClosenessCoefficient, tr.RankNo AS RankNo
+                FROM TopsisResults tr
+                JOIN Suppliers s ON s.SupplierID = tr.SupplierID
+                WHERE tr.BatchID = b.BatchID
+                ORDER BY tr.RankNo
+                FOR JSON PATH
+            )) AS TopsisResults
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+    ) AS SnapshotData,
+    app.ApprovedBy AS CreatedBy,
+    app.ApprovalDate AS CreatedAt
+FROM EvaluationBatches b
+JOIN ProductGroups pg ON pg.GroupID = b.GroupID
+JOIN Approvals app ON app.BatchID = b.BatchID AND app.IsFinal = 1
+LEFT JOIN Suppliers selSup ON selSup.SupplierID = app.SelectedSupplierID
+JOIN Users mgr ON mgr.UserID = app.ApprovedBy
+WHERE b.BatchCode BETWEEN N'EB01' AND N'EB15'
+  AND NOT EXISTS (
+      SELECT 1 FROM BatchRoundSnapshots sn
+      WHERE sn.BatchID = b.BatchID AND sn.SnapshotType = N'FinalApproval'
+  );
+GO
+
+UPDATE EvaluationBatches
+SET Status = N'Completed',
+    CompletedAt = DATEADD(DAY, 7, CreatedAt)
+WHERE BatchCode BETWEEN N'EB01' AND N'EB15'
+  AND Status <> N'Completed';
+GO
+
+-- 11. Reports cho Completed Batches (EB01..EB15)
 INSERT INTO Reports (BatchID, ReportType, GeneratedBy, GeneratedAt, FilePath)
-SELECT 
+SELECT
     b.BatchID,
     N'PDF',
     4,
     b.CompletedAt,
-    N'reports/' + b.BatchCode + N'_FinalReport.pdf'
+    N'App_Data/reports/' + b.BatchCode + N'_FinalReport.pdf'
 FROM EvaluationBatches b
 WHERE b.Status = N'Completed'
   AND NOT EXISTS (SELECT 1 FROM Reports r WHERE r.BatchID = b.BatchID AND r.ReportType = N'PDF');
 GO
 
 INSERT INTO Reports (BatchID, ReportType, GeneratedBy, GeneratedAt, FilePath)
-SELECT 
+SELECT
     b.BatchID,
-    N'EXCEL',
+    N'Excel',
     4,
     b.CompletedAt,
-    N'reports/' + b.BatchCode + N'_FinalReport.xlsx'
+    N'App_Data/reports/' + b.BatchCode + N'_FinalReport.xlsx'
 FROM EvaluationBatches b
 WHERE b.Status = N'Completed'
-  AND NOT EXISTS (SELECT 1 FROM Reports r WHERE r.BatchID = b.BatchID AND r.ReportType = N'EXCEL');
+  AND NOT EXISTS (SELECT 1 FROM Reports r WHERE r.BatchID = b.BatchID AND r.ReportType = N'Excel');
 GO
 
--- 12. Sinh 30,000 dòng AuditLogs bằng bảng tally
+-- 12. Sinh đủ 30,000 dòng AuditLogs bằng bảng tally
 DECLARE @AuditCount INT = (SELECT COUNT(*) FROM AuditLogs);
 IF @AuditCount < 30000
 BEGIN
-    PRINT N'Đang sinh 30,000 dòng AuditLogs giả lập...';
+    PRINT N'Đang sinh AuditLogs giả lập để đạt tối thiểu 30,000 dòng...';
 
-    ;WITH 
+    ;WITH
     L0 AS (SELECT 1 AS c UNION ALL SELECT 1),
     L1 AS (SELECT 1 AS c FROM L0 AS A CROSS JOIN L0 AS B), -- 4
     L2 AS (SELECT 1 AS c FROM L1 AS A CROSS JOIN L1 AS B), -- 16

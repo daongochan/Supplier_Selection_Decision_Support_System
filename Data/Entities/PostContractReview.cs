@@ -19,7 +19,21 @@ public partial class PostContractReview
     [Column("SupplierID")]
     public int SupplierId { get; set; }
 
+    [Column("DeliveryID")]
+    public int? DeliveryId { get; set; }
+
     public int? ReviewedBy { get; set; }
+
+    [StringLength(30)]
+    public string ReviewPeriod { get; set; } = string.Empty;
+
+    [StringLength(255)]
+    public string? EvidenceReference { get; set; }
+
+    [StringLength(64)]
+    public string ClientRequestId { get; set; } = string.Empty;
+
+    public bool IsVerified { get; set; }
 
     [Column(TypeName = "decimal(5, 2)")]
     public decimal OnTimeDeliveryRate { get; set; }
@@ -44,6 +58,10 @@ public partial class PostContractReview
     [ForeignKey("BatchId")]
     [InverseProperty("PostContractReviews")]
     public virtual EvaluationBatch Batch { get; set; } = null!;
+
+    [ForeignKey("DeliveryId")]
+    [InverseProperty("PostContractReviews")]
+    public virtual ContractAwardDelivery? Delivery { get; set; }
 
     [ForeignKey("SupplierId")]
     [InverseProperty("PostContractReviews")]

@@ -75,14 +75,43 @@ public class PostContractFeedbackAndAuditExportTests : IDisposable
         _context.EvaluationBatches.Add(batch);
         await _context.SaveChangesAsync();
 
+        var finalApproval = new Approval
+        {
+            BatchId = 101,
+            SelectedSupplierId = 11,
+            ApprovedBy = 1,
+            ApprovalDate = DateTime.UtcNow.AddDays(-1),
+            Notes = "Approved Delta Precision",
+            Status = ApprovalStatus.Approved,
+            IsFinal = true
+        };
+        _context.Approvals.Add(finalApproval);
+        await _context.SaveChangesAsync();
+
         var webhookMock = new Mock<IWebhookDispatcher>();
         var svc = new PostContractReviewService(_context, webhookMock.Object);
+
+        var delivery = await svc.ConfirmContractDeliveryAsync(
+            101,
+            new ContractAwardDeliveryInputModel
+            {
+                SupplierId = 11,
+                ContractReference = "PO-2026-101",
+                DeliveryPeriod = "2026-Q4",
+                EvidenceSource = "ERP GRN #101",
+                AwardedQuantity = 100m
+            },
+            confirmedByUserId: 1);
 
         var result = await svc.RecordReviewAsync(
             101,
             new PostContractReviewInputModel
             {
+                DeliveryId = delivery.DeliveryId,
                 SupplierId = 11,
+                ReviewPeriod = "2026-Q4",
+                EvidenceReference = "GRN-2026-101 / QAR-01",
+                ClientRequestId = "REQ-101-Q4",
                 OnTimeDeliveryRate = 96m,
                 QualityAcceptanceRate = 98m,
                 PriceComplianceRate = 100m,
@@ -95,6 +124,8 @@ public class PostContractFeedbackAndAuditExportTests : IDisposable
         result.OverallKpiScore.Should().Be(96.90m);
         result.ReviewerName.Should().Be("Procurement Manager");
         result.SupplierCode.Should().Be("SUP-11");
+        result.IsVerified.Should().BeTrue();
+        result.DeliveryId.Should().Be(delivery.DeliveryId);
 
         webhookMock.Verify(
             w => w.DispatchAsync(

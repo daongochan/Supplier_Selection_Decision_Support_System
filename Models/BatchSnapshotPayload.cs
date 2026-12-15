@@ -3,7 +3,9 @@ namespace SupplierSelectionDSS.Models;
 public class BatchSnapshotPayload
 {
     public const string CurrentMethodVersion = "AHP-RGMM-v1+TOPSIS-EuclideanL2-v1";
+    public const int CurrentSchemaVersion = 2;
 
+    public int SchemaVersion { get; set; } = 1;
     public int BatchId { get; set; }
     public string BatchCode { get; set; } = string.Empty;
     public string BatchName { get; set; } = string.Empty;
@@ -13,6 +15,7 @@ public class BatchSnapshotPayload
     public string SnapshotType { get; set; } = string.Empty;
     public string MethodVersion { get; set; } = CurrentMethodVersion;
 
+    public int? ApprovalId { get; set; }
     public int? SelectedSupplierId { get; set; }
     public string? SelectedSupplierCode { get; set; }
     public string? SelectedSupplierName { get; set; }
@@ -20,14 +23,26 @@ public class BatchSnapshotPayload
     public int? ApprovedBy { get; set; }
     public int? RequestedBy { get; set; }
     public string? ActorName { get; set; }
+    public string? ActorUsername { get; set; }
+    public string? ActorRole { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public DateTime? RequestedAt { get; set; }
+    public DateTime? DecidedAtUtc { get; set; }
     public string? Notes { get; set; }
+
+    public string? AhpMode { get; set; }
+    public string? AhpInputFingerprint { get; set; }
+    public string? ScoresFingerprint { get; set; }
+    public string? TopsisInputFingerprint { get; set; }
+    public double? ConsensusScorePercent { get; set; }
+    public double? MeanGeometricStdDev { get; set; }
 
     public List<BatchSnapshotSupplierItem> Suppliers { get; set; } = new();
     public List<BatchSnapshotCriterionItem> Criteria { get; set; } = new();
     public List<BatchSnapshotScoreItem> EvaluationScores { get; set; } = new();
     public List<BatchSnapshotComparisonItem> AhpComparisons { get; set; } = new();
+    public List<BatchSnapshotCommitteeMemberItem> AhpCommitteeMembers { get; set; } = new();
+    public List<BatchSnapshotEvaluatorComparisonItem> AhpEvaluatorComparisons { get; set; } = new();
     public BatchSnapshotAhpResultItem? AhpResult { get; set; }
     public List<BatchSnapshotWeightItem> AhpWeights { get; set; } = new();
     public List<BatchSnapshotIdealItem> TopsisIdeals { get; set; } = new();
@@ -112,6 +127,31 @@ public class BatchSnapshotTopsisResultItem
     public decimal DistanceToNis { get; set; }
     public decimal ClosenessCoefficient { get; set; }
     public int RankNo { get; set; }
+}
+
+public class BatchSnapshotCommitteeMemberItem
+{
+    public int UserId { get; set; }
+    public string? Username { get; set; }
+    public string? FullName { get; set; }
+    public string? Role { get; set; }
+    public decimal ExpertWeight { get; set; }
+    public decimal NormalizedWeightShare { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public DateTime? SubmittedAt { get; set; }
+    public decimal? IndividualCr { get; set; }
+    public bool? IsConsistent { get; set; }
+}
+
+public class BatchSnapshotEvaluatorComparisonItem
+{
+    public int UserId { get; set; }
+    public string? Username { get; set; }
+    public int CriteriaRowId { get; set; }
+    public string? CriteriaRowCode { get; set; }
+    public int CriteriaColId { get; set; }
+    public string? CriteriaColCode { get; set; }
+    public decimal ComparisonValue { get; set; }
 }
 
 public class DecisionHistoryItemViewModel

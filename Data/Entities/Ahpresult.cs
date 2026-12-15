@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -33,6 +33,12 @@ public partial class Ahpresult
 
     [Column("n")]
     public int? N { get; set; }
+
+    [StringLength(20)]
+    public string? AhpMode { get; set; }
+
+    [StringLength(64)]
+    public string? InputFingerprint { get; set; }
 
     public DateTime CalculatedAt { get; set; }
 

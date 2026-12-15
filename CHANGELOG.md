@@ -4,6 +4,44 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
+## [1.9.1-remediation] - 2026-12-16 (Local Working Branch `fix/decision-integrity-and-readiness`)
+
+### Phase 1 — Decision Integrity, Snapshot Traceability, Contract KPI Governance & Quantized LP Order Allocation (`F01`, `F02`, `F03`, `F06`)
+
+- **Decision Lineage Fingerprinting & Stale Approval Blocking (`F01`):**
+  - Bổ sung `DecisionLineageHelper` tính dấu vân tay SHA-256 chuỗi tuyến tính (Scores -> Single/Group AHP -> Committee -> TOPSIS); bất kỳ thay đổi nào về trọng số, phiếu đánh giá viên, thành viên hội đồng, chế độ đơn/nhóm, tiêu chí hoặc điểm đều đánh dấu AHP/TOPSIS hết hiệu lực trong cùng giao dịch (`GroupAHPService`, `AHPService`, `CriteriaService`, `SupplierService`, `EvaluationBatchService`), ngăn luồng đơn ghi đè hội đồng và chặn phê duyệt bảng hạng cũ tại `DecisionResultService`, `BatchWorkflowReadinessService`, UI và API.
+- **Atomic Decision Auditability & Immutable Historical Exports (`F06`):**
+  - Mở rộng `BatchRoundSnapshotData` v2 (`Models/BatchSnapshotPayload.cs`) ghi nhận đầy đủ danh sách hội đồng, trọng số/phiếu thực dùng, điểm số, hạng, người duyệt, lý do, dấu vân tay và thời gian UTC; ghi `Approvals`, `BatchRoundSnapshots`, và `AuditLogs` nguyên tử trong cùng giao dịch (`DecisionResultService`), loại bỏ khối nuốt lỗi audit tại `DecisionResultController`, và chặn xuất báo cáo chính thức thiếu/hỏng snapshot (`NeedsReconciliation`) thay vì âm thầm đọc dữ liệu sống (`ReportService`, `QuestPdfReportExporter`).
+- **Delivery-Backed Post-Contract KPI Governance (`F02`):**
+  - Thêm bảng `ContractAwardDeliveries` + trigger `TR_PostContractReviews_ValidateCompletedBatch`, luồng `ConfirmContractDeliveryAsync` (yêu cầu chứng từ hợp lệ và giải trình Manager/Admin khi chia đơn split-award), chống gửi lặp (`ClientRequestId` + khóa duy nhất `(DeliveryId, ReviewPeriod)`), chặn ghi KPI cho nhà cung cấp chưa được giao hàng, và cô lập bản ghi cũ chưa xác minh (`IsVerified = 0`) khỏi `SupplierService` / `SupplierRiskScoringService`.
+- **Quantized Multi-Sourcing Order Allocation (`F03`):**
+  - Chuyển `OrderAllocationService` và `tools/verify/verify_mcdm.py` từ làm tròn hậu kỳ sang bộ giải **Two-Phase Simplex LP Relaxation + Best-First Branch-and-Bound rời rạc** theo bước lượng cấu hình (`QuantityStep = 0.01m`, hỗ trợ chế độ nguyên chiếc `RequireIntegerQuantities = true`), tính lại toàn bộ tổng tiền bằng `decimal` kèm post-condition gate, phân biệt `Optimal`/`Feasible`/`Infeasible`/`Unresolved`/`InvalidInput`, chặn trùng `SupplierId`/`SupplierCode` và đơn giá chưa xác thực dưới trần ngân sách, và giữ nhãn mô phỏng `IsSimulationOnly = true` (mốc `phase4_order_allocation_lp`: `[290.91, 449.99, 259.10, 0.00]`, tổng chi `115,999.88`, `TVP = 724.4534`).
+
+### Phase 2 — Operational Readiness, Health Probes, Performance Seeding/Pagination & SQL Migrations (`F04`, `F05`, `F07`, `F08`)
+
+- **Unified Report Storage Resolution & Orphan Cleanup (`F04`):**
+  - Hợp nhất phân giải `Reports:Directory` / `MultiInstance:SharedReportsDirectory` / `App_Data/reports` với `Path.TrimEndingDirectorySeparator(Path.GetFullPath(...))`, sinh tên tệp duy nhất UTC ms + 8 ký tự GUID, hỗ trợ đọc tương thích dữ liệu cũ trong thư mục cho phép, chặn path traversal và xóa tệp mồ côi khi ghi DB thất bại mà không xóa tệp có sẵn (`ReportService`).
+- **Separated Liveness/Readiness Probes & Correlation Tracing (`F05`):**
+  - Giữ `/health/live` nhẹ (`200 Alive`), bổ sung `DatabaseReadinessProbe` cho `/health`, `/health/ready`, và `/api/v1/health` kiểm tra kết nối SQL + đủ **26** bảng `dbo` trong timeout `3s` (trả `503` khi thiếu DB/schema không lộ connection string, phục hồi `200`), tắt `StatusCodePages` trên `/health*` và `/api*`, và gắn `CorrelationIdMiddleware` (`X-Correlation-Id`) toàn luồng HTTP/audit/report.
+- **Trigger-Compliant Perf Seeding & Deferred-Join Log Pagination (`F07`):**
+  - Sửa `tools/perf/seed_perf_data.sql` và `tools/perf/setup_perf_db.py` nạp đầy đủ điểm, AHP, TOPSIS, phê duyệt và snapshot trong trạng thái `Evaluating` trước khi chốt `Completed` (giữ nguyên toàn bộ **12** trigger, nạp `200` NCC, `40` đợt, `30.000` `AuditLogs`), chuẩn hóa `PerfFactAttribute` + biến `DSS_PERF_CONNECTION_STRING`, và tối ưu `AuditLogService` sang deferred-join phân trang ID trước giúp loại bỏ chờ bộ nhớ `RESOURCE_SEMAPHORE`.
+- **Unified Schema Synchronization & Safe Upgrade Patch (`F08`):**
+  - Đồng bộ schema chuẩn lên **26 bảng, 2 views, 12 triggers, 27 chỉ mục `IX_%`** trên `database/01_schema.sql`, `database/scripts/*`, `ApplicationDbContext` và bản vá idempotent `database/patches/20261216_phase5_integrity_and_enterprise_readiness.sql` có khóa an toàn bắt buộc chỉ rõ `-d <TargetDb> -v ExpectedDatabase=<TargetDb>` trước DDL; bổ sung `tools/verify/test_upgrade_patch.py` diễn tập v1.9.0 có dữ liệu -> nâng cấp -> backup `WITH CHECKSUM` -> `RESTORE VERIFYONLY` -> restore -> `DBCC CHECKDB`.
+
+### Phase 3 — Business UAT Readiness, Smoke Load Testing & Full Disaster Recovery Drill
+
+- Bổ sung bộ 23 kịch bản tự động `BusinessUatScenarioSuiteTests` (`UAT-01`..`UAT-23`) phủ đủ 4 vai trò, RBAC, Group AHP AIJ, đồng hạng, F01–F06, song ngữ `EN`/`VI`, xuất CSV an toàn và kiểm tra HTML/ARIA/CSP.
+- Bổ sung `tools/perf/run_load_test.py` (`smoke` với `NoRedirectHandler` bắt buộc `HTTP 200` và hồ sơ tham khảo `reference` 25->50 VU / 40 phút cho hạ tầng staging), `tools/verify/test_dr_drill.py` + `DrDrillVerificationTests` diễn tập khôi phục SQL + kho tệp báo cáo + vòng khóa DataProtection sau khi xóa gốc, và tài liệu quy trình `docs/qa/UAT-SCENARIOS-AND-RUNBOOK.md` (giữ checklist UAT người thật chưa ký).
+
+### Phase 4 & CI/Doc Sync — Controlled Expansion & Verification Hygiene (`F09`, `F10`, `F11`, `F12`)
+
+- **AI Copilot Governance (`F09`):** Cố định `AiCopilot:Provider = "Offline"` và `AllowExternalProviders = false` làm mặc định an toàn; thêm quyền bật theo từng mục đích (`EnableDecisionBrief`, `EnableOverrideDraft`, `EnableRfqExtraction`, `EnableAhpCoach`, `AllowRawDocumentUpload`), tối thiểu hóa dữ liệu gửi ngoài (`MinimizeExternalPayload = true`), chặn gửi ra ngoài ngay cả khi tồn tại `GEMINI_API_KEY` môi trường, xác nhận trích xuất RFQ trước khi lưu, và gắn nhãn điểm rủi ro nhà cung cấp là chỉ số tham khảo phân tích (`IsReferenceIndicatorOnly = true`).
+- **Transactional Webhook Outbox & Scoped Partner API (`F10`):** Giữ `Webhooks:Enabled = false` mặc định; khi bật yêu cầu `https://` + `SigningSecret >= 16` ký tự, xếp hàng `WebhookOutboxMessages` nguyên tử cùng giao dịch nghiệp vụ (`IWebhookOutboxService`) với `X-DSS-Event-Id` tất định ổn định, gửi nền kèm backoff giới hạn (`WebhookOutboxDeliveryService`, `WebhookOutboxBackgroundWorker`) và chuyển `DeadLetter` khi hết lượt thử; nâng cấp `/api/v1/*` xác thực partner API keys băm SHA-256 theo từng scope (`batches:read`, `decisions:read`, `suppliers:scorecard`), trả `403`/`401` rõ ràng và cập nhật `LastUsedAtUtc`.
+- **Multi-Instance Readiness (`F11`):** Giữ chế độ 1 máy độc lập (`MultiInstance:Enabled = false`, khóa tại `App_Data/keys`); thêm `MultiInstanceOptions`, `SqlXmlRepository` lưu khóa DataProtection vào `dbo.DataProtectionKeys` (hỗ trợ chứng chỉ mã hóa X.509 tùy chọn `KeyEncryptionCertificatePath`), kiểm tra fail-fast cấu hình đa máy khi khởi động, chia sẻ thư mục báo cáo chung, và chuyển `LoginAttemptService` sang giao dịch SQL `UPDLOCK, HOLDLOCK` nguyên tử trên `dbo.AuthLoginAttempts` giữa nhiều tiến trình/máy.
+- **CI, Real Infrastructure Skips & Documentation Sync (`F12`):** Tách bài demo bằng `[DemoDatabaseFact]` (`DSS_DEMO_CONNECTION_STRING`) và cô lập `DSS_DEMO_REPORTS_DIR`, thêm mã thoát lỗi `RAISERROR` cho `tools/demo/verify_demo.sql`, nâng cấp `.github/workflows/ci.yml` với đầy đủ kiểm tra schema/mutation/MCDM/publish, script nâng cấp/DR, khẳng định đủ 10 ca SQL bắt buộc và xác minh demo end-to-end; đồng bộ tài liệu (`README.md`, `docs/*`, `database/*`, `docs/qa/AUDIT-REMEDIATION.md`).
+
+---
+
 ## [1.9.0] - 2026-12-15
 
 ### Phase 4 — Enterprise Scale, Multi-Sourcing LP, Post-Contract KPI Feedback, Webhooks, REST API v1 & CSP Hardening

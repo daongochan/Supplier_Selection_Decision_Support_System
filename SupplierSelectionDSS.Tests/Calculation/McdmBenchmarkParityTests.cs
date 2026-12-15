@@ -398,6 +398,10 @@ public class McdmBenchmarkParityTests
         var actual = solver.Solve(request);
 
         actual.IsFeasible.Should().Be(bm.GetProperty("is_feasible").GetBoolean());
+        if (bm.TryGetProperty("solver_status", out var statusEl))
+        {
+            actual.SolverStatus.Should().Be(statusEl.GetString());
+        }
         var expectedQ = bm.GetProperty("quantities").EnumerateArray().Select(e => e.GetDouble()).ToArray();
         var expectedShares = bm.GetProperty("shares_percent").EnumerateArray().Select(e => e.GetDouble()).ToArray();
 

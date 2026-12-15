@@ -109,23 +109,11 @@ public class DemoDatasetVerificationTests
         result.RankByIndex.Should().Contain(1, "There must be a top-ranked alternative");
     }
 
-    [Fact]
+    [DemoDatabaseFact]
     public async Task LiveDemoDatabase_PassesAllVerificationChecks_WhenDatabaseAvailable()
     {
         var connStr = Environment.GetEnvironmentVariable("DSS_DEMO_CONNECTION_STRING")
-            ?? "Server=.;Database=SupplierSelectionDSS_Demo;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True;";
-
-        // Check if SQL Server is accessible and SupplierSelectionDSS_Demo exists
-        try
-        {
-            await using var conn = new SqlConnection(connStr);
-            await conn.OpenAsync();
-        }
-        catch (Exception ex)
-        {
-            _output.WriteLine($"Skipping live database verification: SQL Server or database not reachable. {ex.Message}");
-            return;
-        }
+            ?? throw new InvalidOperationException("DSS_DEMO_CONNECTION_STRING must be set when running DemoDatasetVerificationTests.");
 
         // Build DI container for verifier
         var services = new ServiceCollection();
@@ -136,11 +124,17 @@ public class DemoDatasetVerificationTests
         services.AddScoped<TOPSISService>();
 
         var repoRoot = FindRepoRoot() ?? Directory.GetCurrentDirectory();
+        var reportsDir = Environment.GetEnvironmentVariable("DSS_DEMO_REPORTS_DIR");
+        if (string.IsNullOrWhiteSpace(reportsDir))
+        {
+            reportsDir = System.IO.Path.Combine(repoRoot, "App_Data", "reports");
+        }
+
         services.AddSingleton<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>(new DemoHostEnvironment(repoRoot));
         var configBuilder = new ConfigurationBuilder();
         configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            { "Reports:Directory", System.IO.Path.Combine(repoRoot, "App_Data", "reports") }
+            { "Reports:Directory", reportsDir }
         });
         services.AddSingleton<IConfiguration>(configBuilder.Build());
         services.AddScoped<AuditLogService>();

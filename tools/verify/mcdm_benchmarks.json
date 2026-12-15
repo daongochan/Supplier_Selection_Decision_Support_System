@@ -568,6 +568,8 @@
   },
   "phase4_order_allocation_lp": {
     "is_feasible": true,
+    "solver_status": "Optimal",
+    "quantity_step": 0.01,
     "closeness": [
       0.86,
       0.72,
@@ -603,9 +605,9 @@
     "budget_ceiling": 116000.0,
     "max_weighted_lead_time": 10.5,
     "quantities": [
-      290.9091,
-      450.0,
-      259.0909,
+      290.91,
+      449.99,
+      259.1,
       0.0
     ],
     "shares_percent": [
@@ -614,10 +616,10 @@
       25.91,
       0.0
     ],
-    "total_tvp": 724.4545,
-    "total_cost": 116000.0,
+    "total_tvp": 724.4534,
+    "total_cost": 115999.88,
     "weighted_lead_time": 9.68,
-    "hhi": 3542.6,
+    "hhi": 3542.5,
     "concentration_band": "Diversified"
   }
 }

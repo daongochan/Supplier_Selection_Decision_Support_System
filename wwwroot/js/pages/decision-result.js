@@ -921,6 +921,8 @@
 
         const demandInput = document.getElementById("allocDemandInput");
         const shareInput = document.getElementById("allocShareInput");
+        const stepInput = document.getElementById("allocStepInput");
+        const integerInput = document.getElementById("allocIntegerInput");
         const budgetInput = document.getElementById("allocBudgetInput");
         const solveBtn = document.getElementById("orderAllocSolveBtn");
         const csvBtn = document.getElementById("orderAllocCsvBtn");
@@ -936,8 +938,11 @@
         const tbody = document.getElementById("orderAllocTableBody");
 
         function collectRequestPayload() {
-            const demand = Math.max(1, Number(demandInput?.value || defaultReq.totalDemand || 1000));
-            const sharePct = Math.min(100, Math.max(5, Number(shareInput?.value || 100)));
+            const demand = Math.max(0.01, Number(demandInput?.value || defaultReq.totalDemand || 1000));
+            const sharePct = Math.min(100, Math.max(1, Number(shareInput?.value || 100)));
+            const requireInt = Boolean(integerInput?.checked);
+            const rawStep = Number(stepInput?.value || defaultReq.quantityStep || 0.01);
+            const stepVal = requireInt ? 1 : (Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 0.01);
             const budgetRaw = budgetInput?.value?.trim();
             const budgetVal = budgetRaw ? Number(budgetRaw) : null;
 
@@ -948,7 +953,9 @@
                     const baseSup = (defaultReq.suppliers || []).find(s => s.supplierId === supplierId);
                     if (!baseSup) return;
 
-                    const priceVal = Math.max(0, Number(tr.querySelector(".js-alloc-price")?.value ?? baseSup.unitPrice));
+                    const priceInput = tr.querySelector(".js-alloc-price");
+                    const rawPrice = Number(priceInput?.value ?? baseSup.unitPrice);
+                    const priceVal = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : 0;
                     const minVal = Math.max(0, Number(tr.querySelector(".js-alloc-min")?.value ?? baseSup.minQuantity));
                     const capVal = Math.max(0, Number(tr.querySelector(".js-alloc-cap")?.value ?? baseSup.maxCapacity));
 
@@ -959,6 +966,7 @@
                         rankNo: baseSup.rankNo,
                         closenessCoefficient: baseSup.closenessCoefficient,
                         unitPrice: priceVal,
+                        hasVerifiedUnitPrice: priceVal > 0,
                         leadTimeDays: baseSup.leadTimeDays || 0,
                         minQuantity: minVal,
                         maxCapacity: capVal
@@ -969,6 +977,9 @@
             return {
                 totalDemand: demand,
                 maxSupplierSharePercent: sharePct,
+                quantityStep: stepVal,
+                requireIntegerQuantities: requireInt,
+                quantityUnit: defaultReq.quantityUnit || "unit",
                 budgetCeiling: budgetVal !== null && Number.isFinite(budgetVal) && budgetVal > 0 ? budgetVal : null,
                 suppliers: suppliers
             };
@@ -980,7 +991,8 @@
 
             if (!res.isFeasible) {
                 if (statusEl) {
-                    statusEl.textContent = "Infeasible constraints: " + (res.infeasibilityReason || "Adjust demand, capacity, or diversification cap.");
+                    const stLabel = res.solverStatus ? "[" + res.solverStatus + "] " : "";
+                    statusEl.textContent = stLabel + "Simulation not feasible: " + (res.infeasibilityReason || "Adjust demand, step, capacity, or diversification cap.");
                 }
                 if (tbody) {
                     tbody.querySelectorAll("tr[data-supplier-id]").forEach(function (tr) {
@@ -1049,7 +1061,9 @@
             }
 
             if (statusEl) {
-                statusEl.textContent = "Optimal split found across " + res.activeSuppliersAwarded + " supplier(s) · HHI " + Number(res.herfindahlHirschmanIndex || 0).toFixed(1) + " (" + res.concentrationBand + ").";
+                const modeNote = "Simulation Only · " + (res.solverStatus || "Optimal") + " (step " + Number(res.quantityStepUsed || 0.01).toFixed(2) + " " + (res.quantityUnit || "unit") + ")";
+                const priceWarn = res.hasUnverifiedPrices ? " · Note: missing verified prices defaulted to 0" : "";
+                statusEl.textContent = modeNote + ": Split across " + res.activeSuppliersAwarded + " supplier(s) · HHI " + Number(res.herfindahlHirschmanIndex || 0).toFixed(1) + " (" + res.concentrationBand + ")." + priceWarn;
             }
         }
 
@@ -1114,7 +1128,7 @@
                     return '"' + s.replace(/"/g, '""') + '"';
                 }
                 const rows = [
-                    ["SupplierCode", "SupplierName", "Rank", "CC", "UnitPrice", "AllocatedQty", "SharePercent", "LineCost", "BindingStatus"]
+                    ["SupplierCode", "SupplierName", "Rank", "CC", "UnitPrice", "AllocatedQty", "SharePercent", "LineCost", "BindingStatus", "SolverStatus", "QuantityStep", "SimulationOnly"]
                 ];
                 currentResult.allocations.forEach(function (a) {
                     rows.push([
@@ -1126,7 +1140,10 @@
                         a.allocatedQuantity,
                         a.allocatedSharePercent,
                         a.lineCost,
-                        a.bindingStatus
+                        a.bindingStatus,
+                        currentResult.solverStatus || "Optimal",
+                        currentResult.quantityStepUsed ?? 0.01,
+                        currentResult.isSimulationOnly !== false ? "true" : "false"
                     ]);
                 });
                 const csvContent = rows.map(r => r.map(safeCsv).join(",")).join("\n");
@@ -1142,6 +1159,25 @@
         }
     }
 
+    function initPostContractDeliverySync() {
+        const deliverySelect = document.getElementById("pcDeliveryId");
+        const supplierHidden = document.getElementById("pcSupplierIdHidden");
+        const periodInput = document.getElementById("pcReviewPeriod");
+        if (!deliverySelect) return;
+
+        function syncSelection() {
+            const opt = deliverySelect.options[deliverySelect.selectedIndex];
+            if (!opt) return;
+            const supId = opt.getAttribute("data-supplier-id");
+            const period = opt.getAttribute("data-period");
+            if (supplierHidden && supId) supplierHidden.value = supId;
+            if (periodInput && !periodInput.value.trim() && period) periodInput.value = period;
+        }
+
+        deliverySelect.addEventListener("change", syncSelection);
+        syncSelection();
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initApprovalForm();
         initSensitivityChart();
@@ -1151,5 +1187,6 @@
         initCrossMethodChart();
         initAiDecisionCopilot();
         initOrderAllocationOptimizer();
+        initPostContractDeliverySync();
     });
 })();
