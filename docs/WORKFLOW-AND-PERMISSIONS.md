@@ -1,8 +1,10 @@
 # Supplier Selection DSS — Workflow, Permissions & Concurrency Architecture
 
-**Repository:** `https://github.com/daongochan/Supplier_Selection_Decision_Support_System`  
-**Branch:** `fix/system-audit-20261023`  
-**Date:** 2026-10-23
+**Repository:** `https://github.com/daongochan/Supplier_Selection_Decision_Support_System`
+
+**Branch:** `fix/decision-integrity-and-readiness`
+
+**Updated:** 2026-12-16 (v1.9.1 Audit Remediation)
 
 ---
 
@@ -56,7 +58,7 @@ stateDiagram-v2
 | **Decision & Approval (`GET /DecisionResult`)** | Read | Read | Read | Read |
 | **Approve / Reject / Re-evaluate (`POST /DecisionResult/*`)** | Execute | — | — | Execute |
 | **Order Allocation LP Simulation (`POST /DecisionResult/AllocateOrder`)** | Execute | Execute | Execute | Execute |
-| **Post-Contract KPI Review (`POST /DecisionResult/RecordPostContractReview`)** | Execute | Execute | — | Execute |
+| **Post-Contract Delivery Confirmation & KPI (`POST /DecisionResult/ConfirmContractDelivery`, `RecordPostContractReview`)** | Execute (`Administrator`, `Manager` for Split Award / Delivery Confirm; all 3 except `Expert` for Verified KPI on Confirmed Delivery) | Execute | — | Execute |
 | **AI Decision Brief (`POST /DecisionResult/GenerateAiBrief`)** | Execute | Execute | Execute | Execute |
 | **AI Override Draft (`POST /DecisionResult/GenerateOverrideDraft`)** | Execute | — | — | Execute |
 | **AI RFQ Score Extractor (`POST /Evaluation/AiExtractRfq`)** | Execute | Execute | Execute | — |
@@ -65,7 +67,7 @@ stateDiagram-v2
 | **User Management (`/User/*`)** | Full CRUD | — | — | — |
 | **Audit Logs & Export (`/AuditLog`, `ExportCsv`, `ExportExcel`)** | Read & Export | — | — | — |
 | **Topbar Notifications & UI Language (`GET /Notifications/Pending`, `POST /Account/SetLanguage`)** | All signed-in | All signed-in | All signed-in | All signed-in |
-| **Integration REST API (`/api/v1/*`)** | Auth / API Key | Auth / API Key | Auth / API Key | Auth / API Key |
+| **Integration REST API (`/api/v1/*`)** | Cookie Auth / Scoped `X-Api-Key` (`batches:read`, `decisions:read`, `suppliers:scorecard`) | Cookie Auth | Cookie Auth | Cookie Auth |
 
 ---
 
@@ -101,24 +103,26 @@ All mutations to a batch or its child tables follow a unified protocol via `Batc
 
 ---
 
-## 6. AI Copilot Governance & Statistical Diagnostics (v1.8.0)
+## 6. AI Copilot Governance & Statistical Diagnostics (Updated in F09)
 
-- **Multi-Provider Transport & Zero-Retention:**
-  - `MultiProviderAiTransport` resolves providers in priority (`Gemini` Interactions v1 with `"store": false` and legacy model normalization to `"gemini-4-hydrogen"`, `OpenAiCompatible`/Ollama, or built-in deterministic fallback).
-- **Human-in-the-Loop Non-Persistence:**
-  - All AI advisory endpoints require CSRF validation (`[ValidateAntiForgeryToken]`), honor role `[Authorize]` gates, log structured usage via `AuditActions` (`GenerateAiDecisionBrief`, `GenerateAiOverrideDraft`, `ExtractAiRfqScores`, `SuggestAiAhpMatrix`), and never commit scores, weights, or approvals without explicit user submission.
-- **Zero-Key Analytical Parity:**
-  - Evaluator consensus divergence ($D_k$), AHP transitivity cycle checks, and supplier OLS trend + risk scoring (`0..100`) run 100% locally in deterministic C# services without external network dependencies.
+- **Offline-First Safe Default:**
+  - `AiCopilot:Provider` defaults to `"Offline"` with `AllowExternalProviders = false` and per-purpose flags (`EnableDecisionBrief`, `EnableOverrideDraft`, `EnableRfqExtraction`, `EnableAhpCoach`, `AllowRawDocumentUpload`) defaulting to `false`. Even when an external `GEMINI_API_KEY` environment variable exists, `MultiProviderAiTransport` refuses external HTTP calls unless both `AllowExternalProviders = true` and an external provider + explicit purpose authorization are active.
+  - External payloads default to `MinimizeExternalPayload = true` (strips internal/confidential metadata before calling an authorized external model) and RFQ file extraction always requires explicit human review before persisting scores.
+- **Zero-Key Analytical Parity & Risk Disclaimer:**
+  - Evaluator consensus divergence ($D_k$), AHP transitivity cycle checks, and supplier OLS trend + composite risk score (`0..100`) run 100% locally. Supplier risk scores are explicitly labeled `IsReferenceIndicatorOnly = true` with methodology disclaimers stating they are analytical reference indicators rather than calibrated default probabilities.
 
 ---
 
-## 7. Multi-Sourcing Allocation, Post-Contract Governance & Enterprise Integrations (v1.9.0)
+## 7. Multi-Sourcing Simulation, Post-Contract Governance & Enterprise Readiness (Updated in F01–F11)
 
-- **Multi-Sourcing LP Simulator (`OrderAllocationService`):**
-  - Any signed-in reviewer on `/DecisionResult` can run `POST /DecisionResult/AllocateOrder` with demand, per-supplier floor/capacity bounds, maximum share cap (`MaxSupplierSharePercent`), budget ceiling, and weighted lead-time cap. Every simulation is logged under `AuditActions.SimulateOrderAllocation`.
-- **Post-Contract KPI Reviews (`PostContractReviews`):**
-  - Once an evaluation batch reaches `Completed`, `Administrator`, `Manager`, and `PurchasingStaff` can submit post-contract execution metrics (`OTD`, `Quality`, `Price Compliance`, `Service Responsiveness`) via `POST /DecisionResult/RecordPostContractReview` (logged under `AuditActions.RecordPostContractReview` and protected by trigger `TR_PostContractReviews_ValidateCompletedBatch`), feeding back into `/Supplier/Details/{id}` risk scoring.
-- **Enterprise Integrations, Exports & Security Hardening:**
-  - `OutboundWebhookDispatcher` signs webhook payloads (`X-DSS-Signature-256`) using HMAC-SHA256 for lifecycle events when enabled via `Webhooks:Enabled`.
-  - `/AuditLog/ExportCsv` and `/AuditLog/ExportExcel` are restricted to `Administrator`, enforce formula-injection neutralization (`SanitizeSpreadsheetCell`), log `AuditActions.ExportAuditLogs`, and inherit `FromDate`/`ToDate` filtering.
-  - Per-request Base64Url CSP nonces (`CspExtensions`), `Clear-Site-Data` on `POST /Account/Logout`, `IDistributedCache` backing for login lockout/dashboard summaries, `App_Data/keys` DataProtection key persistence, Topbar notifications (`GET /Notifications/Pending`), and cookie-based `EN | VI` localization (`SupplierSelectionDSS.Lang`, defaulting to `en`) harden production readiness.
+- **Decision Lineage & Immutable Snapshots (`F01`, `F06`):**
+  - `DecisionLineageHelper` binds Evaluation Scores, Single/Group AHP weights, Committee weights, and TOPSIS rankings via SHA-256 input fingerprints. Any weight, ballot, mode, score, or criteria mutation invalidates stale downstream AHP/TOPSIS artifacts inside the same transaction and blocks approval.
+  - `FinalApproval` snapshots (`BatchRoundSnapshots`, schema v2), `Approvals`, and `AuditLogs` commit atomically; historical PDF/Excel exports strictly block reconciliation-required (`NeedsReconciliation`) batches rather than silently falling back to mutable live master data.
+- **Delivery-Backed Post-Contract KPI (`F02`) & Quantized LP Simulation (`F03`):**
+  - `PostContractReviews` requires an approved `ContractAwardDeliveries` line (`ConfirmContractDelivery`), rejects un-awarded/unconfirmed suppliers unless a documented Manager/Administrator split-award delivery exists, enforces idempotency (`ClientRequestId`) and `(DeliveryId, ReviewPeriod)` uniqueness, and isolates unverified legacy (`IsVerified = 0`) records from live risk scoring.
+  - `OrderAllocationService` uses quantized Branch-and-Bound over Two-Phase Simplex (`QuantityStep = 0.01m` or integer units), validates post-quantization decimal totals/HHI, rejects duplicate suppliers or unverified prices under budget caps, and stays strictly flagged `IsSimulationOnly = true`.
+- **Transactional Outbox Webhooks (`F10`), Health Readiness (`F05`), & Multi-Instance Readiness (`F11`):**
+  - Webhooks default to `Webhooks:Enabled = false`. When enabled, requires `https://` URLs and HMAC-SHA256 signing secret ($\ge 16$ chars), stages events in `dbo.WebhookOutboxMessages` inside the business transaction with deterministic `X-DSS-Event-Id`, delivers via `WebhookOutboxBackgroundWorker` with bounded exponential backoff, and dead-letters permanently failing deliveries.
+  - REST endpoints `/api/v1/batches`, `/api/v1/batches/{batchId}/summary`, and `/api/v1/suppliers/{supplierId}/scorecard` validate active SHA-256 hashed partner keys in `dbo.IntegrationApiClients` per required scope (`401` on revoked/missing key, `403` on missing scope).
+  - `/health/live` remains lightweight while `/health`, `/health/ready`, and `/api/v1/health` verify SQL connectivity and all 26 required schema tables (`503` vs `200`) with `X-Correlation-Id` end-to-end propagation.
+  - Single-node mode persists DataProtection keys in `App_Data/keys`; enabling `MultiInstance:Enabled = true` enforces SQL `dbo.DataProtectionKeys` (`SqlXmlRepository`), absolute shared reports directory, and atomic SQL lockout counters (`dbo.AuthLoginAttempts`).

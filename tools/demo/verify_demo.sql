@@ -197,5 +197,8 @@ PRINT '-------------------------------------------------------------------------
 IF @FailCount = 0
     PRINT N'==> OVERALL RESULT: 100% VERIFIED SUCCESS! Demonstration dataset is fully compliant.';
 ELSE
+BEGIN
     PRINT N'==> OVERALL RESULT: FAILED with ' + CAST(@FailCount AS NVARCHAR(10)) + N' violation(s).';
+    RAISERROR(N'Demo dataset SQL verification failed with %d violation(s).', 16, 1, @FailCount);
+END;
 PRINT '================================================================================';

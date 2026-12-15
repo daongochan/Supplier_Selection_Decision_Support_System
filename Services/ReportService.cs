@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
+using SupplierSelectionDSS.Exceptions;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Infrastructure.Exports;
 using System.Globalization;
@@ -110,12 +111,63 @@ public class ReportService
                 .ToListAsync();
 
 
-        var canGenerate =
+        var isCompleted =
             string.Equals(
                 batch.Status,
-                "Completed",
+                BatchStatus.Completed,
                 StringComparison.OrdinalIgnoreCase);
 
+        var hasValidApproval = false;
+        var hasValidSnapshot = false;
+        string? generationMessage = null;
+
+        if (!isCompleted)
+        {
+            generationMessage = "Chỉ có thể tạo báo cáo khi Batch đã hoàn tất phê duyệt.";
+        }
+        else
+        {
+            var finalApproval = await _context.Approvals
+                .AsNoTracking()
+                .Where(a => a.BatchId == batchId && a.IsFinal && a.Status == ApprovalStatus.Approved)
+                .OrderByDescending(a => a.ApprovalDate)
+                .ThenByDescending(a => a.ApprovalId)
+                .FirstOrDefaultAsync();
+
+            var finalSnapRow = await _context.BatchRoundSnapshots
+                .AsNoTracking()
+                .Where(s => s.BatchId == batchId && s.SnapshotType == "FinalApproval")
+                .OrderByDescending(s => s.CreatedAt)
+                .ThenByDescending(s => s.SnapshotId)
+                .FirstOrDefaultAsync();
+
+            BatchSnapshotPayload? parsedSnap = null;
+            if (finalSnapRow != null && !string.IsNullOrWhiteSpace(finalSnapRow.SnapshotData))
+            {
+                try
+                {
+                    parsedSnap = JsonSerializer.Deserialize<BatchSnapshotPayload>(finalSnapRow.SnapshotData, SnapshotJsonOptions);
+                }
+                catch
+                {
+                    parsedSnap = null;
+                }
+            }
+
+            hasValidApproval = finalApproval != null;
+            hasValidSnapshot = hasValidApproval &&
+                               BatchWorkflowReadinessService.IsSnapshotPayloadComplete(parsedSnap, finalApproval);
+
+            if (!hasValidApproval || !hasValidSnapshot)
+            {
+                generationMessage = !hasValidApproval
+                    ? "Official report generation is blocked because this Completed batch has no final Approved decision record. Audit reconciliation is required."
+                    : "Official report generation is blocked because the immutable FinalApproval snapshot is missing or corrupted. Audit reconciliation is required.";
+            }
+        }
+
+        var canGenerate = isCompleted && hasValidApproval && hasValidSnapshot;
+        var needsReconciliation = isCompleted && !canGenerate;
 
         return new ReportIndexViewModel
         {
@@ -134,10 +186,11 @@ public class ReportService
             CanGenerate =
                 canGenerate,
 
+            NeedsReconciliation =
+                needsReconciliation,
+
             GenerationMessage =
-                canGenerate
-                    ? null
-                    : "Chỉ có thể tạo báo cáo khi Batch đã hoàn tất phê duyệt.",
+                generationMessage,
 
             Reports =
                 reports
@@ -174,6 +227,7 @@ public class ReportService
         var fileName =
             BuildFileName(
                 data.Batch,
+                "pdf",
                 "pdf");
 
 
@@ -183,13 +237,18 @@ public class ReportService
                 fileName);
 
 
+        var existedBeforeWrite =
+            File.Exists(
+                filePath);
+
+
         QuestPdfReportExporter.ExportToFile(
             data,
             filePath);
 
 
         var generatedAt =
-            DateTime.Now;
+            DateTime.UtcNow;
 
 
         var report =
@@ -208,16 +267,33 @@ public class ReportService
                     generatedAt,
 
                 FilePath =
-                    BuildRelativePath(
+                    BuildStoredFilePath(
+                        reportsDirectory,
                         fileName)
             };
 
 
-        _context.Reports.Add(
-            report);
+        try
+        {
+            _context.Reports.Add(
+                report);
 
 
-        await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync();
+        }
+        catch
+        {
+            CleanupOrphanReportFile(
+                filePath,
+                existedBeforeWrite);
+            throw;
+        }
+
+        _logger.LogInformation(
+            "Generated PDF report {ReportId} for Batch #{BatchId} at {FilePath}",
+            report.ReportId,
+            batchId,
+            report.FilePath);
 
 
         // =====================================================
@@ -278,6 +354,7 @@ public class ReportService
         var fileName =
             BuildFileName(
                 data.Batch,
+                "excel",
                 "xlsx");
 
 
@@ -287,13 +364,18 @@ public class ReportService
                 fileName);
 
 
+        var existedBeforeWrite =
+            File.Exists(
+                filePath);
+
+
         ClosedXmlExcelReportExporter.ExportToFile(
             data,
             filePath);
 
 
         var generatedAt =
-            DateTime.Now;
+            DateTime.UtcNow;
 
 
         var report =
@@ -312,16 +394,33 @@ public class ReportService
                     generatedAt,
 
                 FilePath =
-                    BuildRelativePath(
+                    BuildStoredFilePath(
+                        reportsDirectory,
                         fileName)
             };
 
 
-        _context.Reports.Add(
-            report);
+        try
+        {
+            _context.Reports.Add(
+                report);
 
 
-        await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync();
+        }
+        catch
+        {
+            CleanupOrphanReportFile(
+                filePath,
+                existedBeforeWrite);
+            throw;
+        }
+
+        _logger.LogInformation(
+            "Generated Excel report {ReportId} for Batch #{BatchId} at {FilePath}",
+            report.ReportId,
+            batchId,
+            report.FilePath);
 
 
         // =====================================================
@@ -472,55 +571,80 @@ public class ReportService
 
 
         var reportsDir = GetReportsDirectory();
-        var rawPath = report.FilePath.Replace('/', Path.DirectorySeparatorChar);
+        var defaultAppDataDir = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(Path.Combine(_environment.ContentRootPath, "App_Data", "reports")));
+        var legacyWwwrootDir = string.IsNullOrWhiteSpace(_environment.WebRootPath)
+            ? null
+            : Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Path.Combine(_environment.WebRootPath, "reports")));
 
-        string candidatePath;
+        var rawPath = report.FilePath.Replace('/', Path.DirectorySeparatorChar).Trim();
+
+        var candidatePaths = new List<string>();
         if (Path.IsPathRooted(rawPath))
         {
-            candidatePath = rawPath;
+            candidatePaths.Add(rawPath);
         }
         else if (rawPath.StartsWith("App_Data" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
-            candidatePath = Path.Combine(_environment.ContentRootPath, rawPath);
+            var fileName = Path.GetFileName(rawPath);
+            candidatePaths.Add(Path.Combine(reportsDir, fileName));
+            candidatePaths.Add(Path.Combine(_environment.ContentRootPath, rawPath));
         }
         else if (rawPath.StartsWith("reports" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
             var fileName = Path.GetFileName(rawPath);
-            var inNewStorage = Path.Combine(reportsDir, fileName);
-            if (File.Exists(inNewStorage))
+            candidatePaths.Add(Path.Combine(reportsDir, fileName));
+            if (legacyWwwrootDir != null)
             {
-                candidatePath = inNewStorage;
-            }
-            else
-            {
-                candidatePath = Path.Combine(_environment.WebRootPath, rawPath);
+                candidatePaths.Add(Path.Combine(_environment.WebRootPath, rawPath));
             }
         }
         else
         {
-            candidatePath = Path.Combine(reportsDir, Path.GetFileName(rawPath));
+            candidatePaths.Add(Path.Combine(reportsDir, rawPath));
         }
 
-        var canonicalPath = Path.GetFullPath(candidatePath);
+        var allowedRoots = new List<string> { reportsDir, defaultAppDataDir };
+        if (legacyWwwrootDir != null)
+        {
+            allowedRoots.Add(legacyWwwrootDir);
+        }
 
-        // Security check: Đường dẫn kết quả bắt buộc phải nằm trong thư mục lưu trữ báo cáo hợp lệ
-        var baseReportsDir = Path.GetFullPath(reportsDir);
-        var baseLegacyDir = Path.GetFullPath(Path.Combine(_environment.WebRootPath, "reports"));
+        string? resolvedPath = null;
+        var hasAllowedCandidate = false;
+        foreach (var candidate in candidatePaths)
+        {
+            var canonical = Path.GetFullPath(candidate);
+            var isInsideAllowed = allowedRoots.Any(root =>
+                canonical.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
 
-        var isInsideAllowedDir = canonicalPath.StartsWith(baseReportsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                                 || canonicalPath.StartsWith(baseLegacyDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            if (!isInsideAllowed)
+            {
+                continue;
+            }
 
-        if (!isInsideAllowedDir)
+            hasAllowedCandidate = true;
+            if (File.Exists(canonical))
+            {
+                resolvedPath = canonical;
+                break;
+            }
+        }
+
+        if (!hasAllowedCandidate)
         {
             _logger.LogWarning("Phát hiện nguy cơ Path Traversal đối với ReportID {ReportId}: {FilePath}", reportId, report.FilePath);
             return null;
         }
 
-        if (!File.Exists(canonicalPath))
+        if (resolvedPath == null)
         {
-            _logger.LogWarning("File báo cáo không tồn tại trên ổ đĩa: {CanonicalPath} (ReportID: {ReportId})", canonicalPath, reportId);
+            _logger.LogWarning("File báo cáo không tồn tại trên ổ đĩa cho ReportID {ReportId}: {FilePath}", reportId, report.FilePath);
             return null;
         }
+
+        var canonicalPath = resolvedPath;
 
         var contentType =
             string.Equals(
@@ -589,35 +713,54 @@ public class ReportService
                 "Evaluation Batch không tồn tại.");
         }
 
-        // Check if a FinalApproval frozen snapshot is available for reproducible historical reporting
-        var finalSnapshotRow = await _context.BatchRoundSnapshots
-            .AsNoTracking()
-            .Include(x => x.CreatedByNavigation)
-            .Where(x => x.BatchId == batchId && x.SnapshotType == "FinalApproval")
-            .OrderByDescending(x => x.CreatedAt)
-            .ThenByDescending(x => x.SnapshotId)
-            .FirstOrDefaultAsync();
-
-        if (finalSnapshotRow != null && !string.IsNullOrWhiteSpace(finalSnapshotRow.SnapshotData))
+        if (string.Equals(batch.Status, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase))
         {
+            var liveApproval = await _context.Approvals
+                .AsNoTracking()
+                .Include(x => x.ApprovedByNavigation)
+                .Where(x => x.BatchId == batchId && x.IsFinal && x.Status == ApprovalStatus.Approved)
+                .OrderByDescending(x => x.ApprovalDate)
+                .ThenByDescending(x => x.ApprovalId)
+                .FirstOrDefaultAsync();
+
+            if (liveApproval == null)
+            {
+                throw new BusinessRuleException(
+                    "Official report generation is blocked: this Completed batch has no final Approved decision record. Audit reconciliation is required.");
+            }
+
+            var finalSnapshotRow = await _context.BatchRoundSnapshots
+                .AsNoTracking()
+                .Include(x => x.CreatedByNavigation)
+                .Where(x => x.BatchId == batchId && x.SnapshotType == "FinalApproval")
+                .OrderByDescending(x => x.CreatedAt)
+                .ThenByDescending(x => x.SnapshotId)
+                .FirstOrDefaultAsync();
+
+            if (finalSnapshotRow == null || string.IsNullOrWhiteSpace(finalSnapshotRow.SnapshotData))
+            {
+                throw new BusinessRuleException(
+                    "Official report generation is blocked: immutable FinalApproval snapshot is missing. Live evaluation tables will not be substituted; audit reconciliation is required.");
+            }
+
             BatchSnapshotPayload? snap = null;
             try
             {
                 snap = JsonSerializer.Deserialize<BatchSnapshotPayload>(finalSnapshotRow.SnapshotData, SnapshotJsonOptions);
             }
-            catch
+            catch (JsonException ex)
             {
-                snap = null;
+                throw new BusinessRuleException(
+                    $"Official report generation is blocked: FinalApproval snapshot JSON is corrupted ({ex.Message}). Audit reconciliation is required.");
             }
 
-            if (snap != null
-                && snap.Suppliers.Count > 0
-                && snap.Criteria.Count > 0
-                && snap.TopsisResults.Count > 0
-                && snap.TopsisResults.All(r => !string.IsNullOrWhiteSpace(r.SupplierCode)))
+            if (!BatchWorkflowReadinessService.IsSnapshotPayloadComplete(snap, liveApproval))
             {
-                return await BuildReportDataFromSnapshotAsync(batch, finalSnapshotRow, snap);
+                throw new BusinessRuleException(
+                    "Official report generation is blocked: FinalApproval snapshot data is incomplete or inconsistent with the final approval record. Audit reconciliation is required.");
             }
+
+            return await BuildReportDataFromSnapshotAsync(batch, finalSnapshotRow, snap!, liveApproval);
         }
 
         // =====================================================
@@ -814,10 +957,11 @@ public class ReportService
         return reportData;
     }
 
-    private async Task<ReportData> BuildReportDataFromSnapshotAsync(
+    private Task<ReportData> BuildReportDataFromSnapshotAsync(
         EvaluationBatch liveBatch,
         BatchRoundSnapshot snapshotRow,
-        BatchSnapshotPayload snap)
+        BatchSnapshotPayload snap,
+        Approval liveApproval)
     {
         var frozenSuppliers = snap.Suppliers
             .Select(s => new Supplier
@@ -994,14 +1138,6 @@ public class ReportService
             .OrderBy(r => r.RankNo)
             .ToList();
 
-        var liveApproval = await _context.Approvals
-            .AsNoTracking()
-            .Include(x => x.ApprovedByNavigation)
-            .Where(x => x.BatchId == liveBatch.BatchId && x.IsFinal && x.Status == ApprovalStatus.Approved)
-            .OrderByDescending(x => x.ApprovalDate)
-            .ThenByDescending(x => x.ApprovalId)
-            .FirstOrDefaultAsync();
-
         Supplier? selectedSup = null;
         if (snap.SelectedSupplierId.HasValue)
         {
@@ -1016,25 +1152,26 @@ public class ReportService
             }
         }
 
-        var resolvedApproverId = snap.ApprovedBy ?? liveApproval?.ApprovedBy ?? snapshotRow.CreatedBy ?? 0;
+        var resolvedApproverId = snap.ApprovedBy ?? liveApproval.ApprovedBy;
 
         var approval = new Approval
         {
-            ApprovalId = liveApproval?.ApprovalId ?? 0,
+            ApprovalId = snap.ApprovalId ?? liveApproval.ApprovalId,
             BatchId = liveBatch.BatchId,
-            SelectedSupplierId = snap.SelectedSupplierId ?? liveApproval?.SelectedSupplierId,
+            SelectedSupplierId = snap.SelectedSupplierId ?? liveApproval.SelectedSupplierId,
             SelectedSupplier = selectedSup,
             ApprovedBy = resolvedApproverId,
             ApprovedByNavigation = new User
             {
                 UserId = resolvedApproverId,
+                Username = snap.ActorUsername ?? liveApproval.ApprovedByNavigation?.Username ?? string.Empty,
                 FullName = snap.ActorName
-                    ?? liveApproval?.ApprovedByNavigation?.FullName
+                    ?? liveApproval.ApprovedByNavigation?.FullName
                     ?? snapshotRow.CreatedByNavigation?.FullName
                     ?? string.Empty
             },
-            ApprovalDate = snap.ApprovedAt ?? liveApproval?.ApprovalDate ?? snapshotRow.CreatedAt,
-            Notes = snap.Notes ?? liveApproval?.Notes,
+            ApprovalDate = snap.DecidedAtUtc ?? snap.ApprovedAt ?? liveApproval.ApprovalDate,
+            Notes = snap.Notes ?? liveApproval.Notes,
             Status = ApprovalStatus.Approved,
             IsFinal = true
         };
@@ -1063,7 +1200,7 @@ public class ReportService
             LogoImagePath = ResolveLogoImagePath()
         };
         frozenReport.ExecutiveBrief = AiCopilotService.BuildDeterministicDecisionBriefFromReportData(frozenReport);
-        return frozenReport;
+        return Task.FromResult(frozenReport);
     }
 
     private string? ResolveLogoImagePath()
@@ -1105,6 +1242,11 @@ public class ReportService
     private string GetReportsDirectory()
     {
         var configuredPath = _configuration["Reports:Directory"];
+        if (string.IsNullOrWhiteSpace(configuredPath))
+        {
+            configuredPath = _configuration["MultiInstance:SharedReportsDirectory"];
+        }
+
         string dirPath;
 
         if (string.IsNullOrWhiteSpace(configuredPath))
@@ -1121,12 +1263,13 @@ public class ReportService
         }
 
         Directory.CreateDirectory(dirPath);
-        return Path.GetFullPath(dirPath);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(dirPath));
     }
 
 
     private static string BuildFileName(
         EvaluationBatch batch,
+        string reportTypeTag,
         string extension)
     {
         var safeCode =
@@ -1137,23 +1280,45 @@ public class ReportService
                         Path.GetInvalidFileNameChars(),
                         StringSplitOptions.RemoveEmptyEntries));
 
-
-        return
-            $"{safeCode}_{DateTime.Now:yyyyMMdd_HHmmss}.{extension}";
+        var uniqueSuffix = Guid.NewGuid().ToString("N")[..8];
+        return $"{safeCode}_{reportTypeTag}_{DateTime.UtcNow:yyyyMMdd_HHmmssfff}_{uniqueSuffix}.{extension}";
     }
 
 
-    private static string BuildRelativePath(
+    private string BuildStoredFilePath(
+        string reportsDirectory,
         string fileName)
     {
-        return
-            Path.Combine(
-                "App_Data",
-                "reports",
-                fileName)
-                .Replace(
-                    '\\',
-                    '/');
+        var normalizedDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(reportsDirectory));
+        var defaultDir = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(Path.Combine(_environment.ContentRootPath, "App_Data", "reports")));
+
+        if (string.Equals(normalizedDir, defaultDir, StringComparison.OrdinalIgnoreCase))
+        {
+            return Path.Combine("App_Data", "reports", fileName).Replace('\\', '/');
+        }
+
+        return fileName;
+    }
+
+    private void CleanupOrphanReportFile(string filePath, bool existedBeforeWrite)
+    {
+        if (existedBeforeWrite)
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to clean up orphan report file {FilePath} after database error.", filePath);
+        }
     }
 
 

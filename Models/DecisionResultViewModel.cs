@@ -60,6 +60,14 @@ public class DecisionResultViewModel
 
     public string? SnapshotMethodVersion { get; set; }
 
+    public bool NeedsReconciliation { get; set; }
+
+    public string? ReconciliationNotice { get; set; }
+
+    public bool IsStaleOrIncomplete { get; set; }
+
+    public string? StaleReason { get; set; }
+
     public List<DecisionHistoryItemViewModel> DecisionHistory { get; set; }
         = new();
 
@@ -78,6 +86,8 @@ public class DecisionResultViewModel
     public OrderAllocationResultViewModel? InitialOrderAllocation { get; set; }
 
     public bool PostContractSchemaAvailable { get; set; } = true;
+
+    public List<ContractAwardDeliveryItemViewModel> ConfirmedDeliveries { get; set; } = new();
 
     public List<PostContractReviewItemViewModel> PostContractReviews { get; set; } = new();
 }

@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SupplierSelectionDSS.Constants;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
+using SupplierSelectionDSS.Models;
 
 namespace SupplierSelectionDSS.Services;
 
@@ -23,20 +25,26 @@ public class BatchWorkflowReadiness
 
     public int ExpectedPairwiseCount { get; set; }
     public int ActualPairwiseCount { get; set; }
+    public string AhpMode { get; set; } = DecisionLineageHelper.ModeSingle;
     public bool HasAhpResult { get; set; }
     public bool HasCompleteAhpWeights { get; set; }
     public bool IsAhpConsistent { get; set; }
+    public bool IsAhpLineageValid { get; set; }
     public decimal? AhpCrValue { get; set; }
-    public bool IsAhpReady => HasAhpResult && HasCompleteAhpWeights && IsAhpConsistent;
+    public bool IsAhpReady => HasAhpResult && HasCompleteAhpWeights && IsAhpConsistent && IsAhpLineageValid;
 
     public int TopsisResultCount { get; set; }
     public bool HasValidTopsisRanks { get; set; }
+    public bool IsTopsisLineageValid { get; set; }
+    public string? StaleReason { get; set; }
+
     public bool IsTopsisComplete =>
         IsScoresComplete
         && IsAhpReady
         && SupplierCount >= 2
         && TopsisResultCount == SupplierCount
-        && HasValidTopsisRanks;
+        && HasValidTopsisRanks
+        && IsTopsisLineageValid;
 
     public bool IsCompleted { get; set; }
     public bool IsCancelled { get; set; }
@@ -45,7 +53,9 @@ public class BatchWorkflowReadiness
 
     public string? LatestDecisionStatus { get; set; }
     public bool HasFinalApproval { get; set; }
-    public bool CanGenerateReport => IsCompleted && HasFinalApproval;
+    public bool HasValidFinalSnapshot { get; set; }
+    public bool NeedsReconciliation { get; set; }
+    public bool CanGenerateReport => IsCompleted && HasFinalApproval && HasValidFinalSnapshot;
 
     public int CurrentStepNumber { get; set; }
     public string CurrentStepKey { get; set; } = string.Empty;
@@ -55,6 +65,11 @@ public class BatchWorkflowReadiness
 
 public class BatchWorkflowReadinessService
 {
+    private static readonly JsonSerializerOptions SnapshotJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly ApplicationDbContext _context;
 
     public BatchWorkflowReadinessService(ApplicationDbContext context)
@@ -71,10 +86,13 @@ public class BatchWorkflowReadinessService
             .Include(x => x.Criteria)
             .Include(x => x.EvaluationScores)
             .Include(x => x.AhppairwiseComparisons)
+            .Include(x => x.AhpevaluatorAssignments)
+            .Include(x => x.AhpevaluatorComparisons)
             .Include(x => x.Ahpresult)
             .Include(x => x.AhpcriteriaWeights)
             .Include(x => x.TopsisResults)
             .Include(x => x.Approvals)
+            .Include(x => x.BatchRoundSnapshots)
             .FirstOrDefaultAsync(x => x.BatchId == batchId);
 
         if (batch == null)
@@ -107,12 +125,7 @@ public class BatchWorkflowReadinessService
         var actualPairs = batch.AhppairwiseComparisons
             .Count(c => criteriaIds.Contains(c.CriteriaRowId) && criteriaIds.Contains(c.CriteriaColId) && c.CriteriaRowId != c.CriteriaColId);
 
-        var hasAhpResult = batch.Ahpresult != null;
-        var isAhpConsistent = batch.Ahpresult?.IsConsistent == true;
-        var ahpWeightsCount = batch.AhpcriteriaWeights != null && batch.AhpcriteriaWeights.Count > 0
-            ? batch.AhpcriteriaWeights.Count(w => criteriaIds.Contains(w.CriteriaId))
-            : (hasAhpResult ? criteriaCount : 0);
-        var hasCompleteAhpWeights = criteriaCount >= 2 && ahpWeightsCount == criteriaCount;
+        var lineage = DecisionLineageHelper.EvaluateBatch(batch);
 
         var validTopsis = batch.TopsisResults
             .Where(r => supplierIds.Contains(r.SupplierId))
@@ -136,6 +149,32 @@ public class BatchWorkflowReadinessService
         var isDraft = string.Equals(batch.Status, BatchStatus.Draft, StringComparison.OrdinalIgnoreCase);
         var isEvaluating = string.Equals(batch.Status, BatchStatus.Evaluating, StringComparison.OrdinalIgnoreCase);
 
+        var hasValidFinalSnapshot = false;
+        if (isCompleted && finalApproval != null)
+        {
+            var finalSnap = (batch.BatchRoundSnapshots ?? Array.Empty<BatchRoundSnapshot>())
+                .Where(s => string.Equals(s.SnapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(s => s.CreatedAt)
+                .ThenByDescending(s => s.SnapshotId)
+                .FirstOrDefault();
+
+            if (finalSnap != null && !string.IsNullOrWhiteSpace(finalSnap.SnapshotData))
+            {
+                try
+                {
+                    var payload = JsonSerializer.Deserialize<BatchSnapshotPayload>(finalSnap.SnapshotData, SnapshotJsonOptions);
+                    hasValidFinalSnapshot = IsSnapshotPayloadComplete(payload, finalApproval);
+                }
+                catch
+                {
+                    hasValidFinalSnapshot = false;
+                }
+            }
+        }
+
+        var hasFinalApproval = finalApproval != null;
+        var needsReconciliation = isCompleted && (!hasFinalApproval || !hasValidFinalSnapshot);
+
         var readiness = new BatchWorkflowReadiness
         {
             BatchId = batch.BatchId,
@@ -151,18 +190,24 @@ public class BatchWorkflowReadinessService
             IsScoresComplete = isScoresComplete,
             ExpectedPairwiseCount = expectedPairs,
             ActualPairwiseCount = actualPairs,
-            HasAhpResult = hasAhpResult,
-            HasCompleteAhpWeights = hasCompleteAhpWeights,
-            IsAhpConsistent = isAhpConsistent,
+            AhpMode = lineage.ExpectedAhpMode,
+            HasAhpResult = lineage.HasAhpResult,
+            HasCompleteAhpWeights = lineage.HasCompleteAhpWeights,
+            IsAhpConsistent = lineage.IsAhpConsistent,
+            IsAhpLineageValid = lineage.IsAhpLineageValid,
             AhpCrValue = batch.Ahpresult?.Crvalue,
             TopsisResultCount = topsisCount,
             HasValidTopsisRanks = hasValidRanks,
+            IsTopsisLineageValid = lineage.IsTopsisLineageValid,
+            StaleReason = lineage.StaleReason,
             IsCompleted = isCompleted,
             IsCancelled = isCancelled,
             IsEvaluating = isEvaluating,
             IsDraft = isDraft,
             LatestDecisionStatus = latestApproval?.Status,
-            HasFinalApproval = finalApproval != null || isCompleted
+            HasFinalApproval = hasFinalApproval,
+            HasValidFinalSnapshot = hasValidFinalSnapshot,
+            NeedsReconciliation = needsReconciliation
         };
 
         if (isCancelled)
@@ -176,8 +221,10 @@ public class BatchWorkflowReadinessService
         {
             readiness.CurrentStepNumber = 5;
             readiness.CurrentStepKey = "Completed";
-            readiness.CurrentStepTitle = "Evaluation Completed";
-            readiness.CurrentStepDescription = "Final supplier selection decision has been approved and frozen.";
+            readiness.CurrentStepTitle = needsReconciliation ? "Reconciliation Required" : "Evaluation Completed";
+            readiness.CurrentStepDescription = needsReconciliation
+                ? "Completed batch lacks a valid final approval or snapshot record and requires audit reconciliation before official reporting."
+                : "Final supplier selection decision has been approved and frozen.";
         }
         else if (isDraft)
         {
@@ -197,17 +244,23 @@ public class BatchWorkflowReadinessService
         {
             readiness.CurrentStepNumber = 3;
             readiness.CurrentStepKey = "AHP";
-            readiness.CurrentStepTitle = readiness.HasAhpResult ? "Review AHP Consistency" : "Calculate AHP Weights";
-            readiness.CurrentStepDescription = readiness.HasAhpResult
-                ? $"Current Consistency Ratio CR = {(readiness.AhpCrValue ?? 0m):0.0000}. Adjust pairwise judgments so CR <= 0.10."
-                : "Complete pairwise criteria comparisons and calculate AHP weights.";
+            readiness.CurrentStepTitle = !readiness.IsAhpLineageValid && readiness.HasAhpResult
+                ? "Recalculate AHP Weights"
+                : (readiness.HasAhpResult ? "Review AHP Consistency" : "Calculate AHP Weights");
+            readiness.CurrentStepDescription = !string.IsNullOrWhiteSpace(readiness.StaleReason) && readiness.HasAhpResult
+                ? readiness.StaleReason!
+                : (readiness.HasAhpResult
+                    ? $"Current Consistency Ratio CR = {(readiness.AhpCrValue ?? 0m):0.0000}. Adjust pairwise judgments so CR <= 0.10."
+                    : "Complete pairwise criteria comparisons and calculate AHP weights.");
         }
         else if (!readiness.IsTopsisComplete)
         {
             readiness.CurrentStepNumber = 4;
             readiness.CurrentStepKey = "TOPSIS";
             readiness.CurrentStepTitle = "Calculate TOPSIS Ranking";
-            readiness.CurrentStepDescription = "Scores and consistent AHP weights are ready. Run TOPSIS to rank suppliers.";
+            readiness.CurrentStepDescription = !string.IsNullOrWhiteSpace(readiness.StaleReason) && readiness.TopsisResultCount > 0
+                ? readiness.StaleReason!
+                : "Scores and consistent AHP weights are ready. Run TOPSIS to rank suppliers.";
         }
         else
         {
@@ -218,5 +271,36 @@ public class BatchWorkflowReadinessService
         }
 
         return readiness;
+    }
+
+    public static bool IsSnapshotPayloadComplete(BatchSnapshotPayload? payload, Approval? finalApproval)
+    {
+        if (payload == null)
+        {
+            return false;
+        }
+
+        if (payload.Suppliers.Count < 2 ||
+            payload.Criteria.Count < 2 ||
+            payload.EvaluationScores.Count < payload.Suppliers.Count * payload.Criteria.Count ||
+            payload.AhpWeights.Count < payload.Criteria.Count ||
+            payload.TopsisResults.Count < payload.Suppliers.Count)
+        {
+            return false;
+        }
+
+        if (payload.TopsisResults.Any(r => string.IsNullOrWhiteSpace(r.SupplierCode) || r.RankNo <= 0))
+        {
+            return false;
+        }
+
+        if (finalApproval?.SelectedSupplierId != null &&
+            payload.SelectedSupplierId.HasValue &&
+            payload.SelectedSupplierId.Value != finalApproval.SelectedSupplierId.Value)
+        {
+            return false;
+        }
+
+        return true;
     }
 }

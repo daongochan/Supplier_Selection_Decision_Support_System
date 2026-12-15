@@ -27,15 +27,17 @@ These documents reflect the current operational state of the codebase:
 | [qa/TEST_MATRIX.md](qa/TEST_MATRIX.md) | End-to-end test matrix covering 14 functional and non-functional areas (Auth, RBAC, Dashboard, Master Data, Scoring, AHP, TOPSIS, Sensitivity, Decision, Reporting, and Error Handling). |
 | [qa/SCREEN_INVENTORY.md](qa/SCREEN_INVENTORY.md) | Complete inventory of user interfaces, Razor views, route bindings, and authorized roles. |
 | [qa/BLANK_SCREEN_REPORT.md](qa/BLANK_SCREEN_REPORT.md) | Audit analysis and permanent remediation of HTTP 400-599 empty-body status code handling. |
+| [qa/AUDIT-REMEDIATION.md](qa/AUDIT-REMEDIATION.md) | Audit finding tracker (`F01`–`F12`) mapping root causes, code changes, regression tests, and verification evidence. |
+| [qa/UAT-SCENARIOS-AND-RUNBOOK.md](qa/UAT-SCENARIOS-AND-RUNBOOK.md) | 23-scenario automated UAT matrix, unsigned human UAT checklist, stop-write / reconciliation / rollback SOPs, and DR runbook. |
 | [qa/evidence/](qa/evidence/) | Historical performance and crawler run artifacts. |
 
 ---
 
-## 3. Architecture Proposals (`docs/proposals/`)
+## 3. Architecture & Implemented Enhancements (`docs/proposals/`)
 
-| Proposal | Status | Description |
+| Document | Status | Description |
 |---|---|---|
-| [proposals/GROUP-AHP-PROPOSAL.md](proposals/GROUP-AHP-PROPOSAL.md) | **PROPOSAL (Not Implemented)** | Research specification for Multi-Expert Group AHP using Geometric Mean (AIJ) to aggregate judgments across multiple committee members. The system currently uses a single shared AHP matrix per evaluation batch. |
+| [proposals/GROUP-AHP-PROPOSAL.md](proposals/GROUP-AHP-PROPOSAL.md) | **IMPLEMENTED (Phase 2 + F01 Lineage)** | Multi-Expert Group AHP using weighted AIJ geometric mean, pairwise dispersion $\sigma_{ij}$, consensus scoring, and F01 deterministic input/weight fingerprinting into AHP/TOPSIS/Approval lineage. Retained in `docs/proposals/` for design traceability. |
 
 ---
 

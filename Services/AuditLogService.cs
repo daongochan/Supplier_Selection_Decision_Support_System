@@ -45,6 +45,7 @@ public class AuditLogService
         public const string ExtractAiRfqScores = AuditActions.ExtractAiRfqScores;
         public const string SuggestAiAhpMatrix = AuditActions.SuggestAiAhpMatrix;
         public const string SimulateOrderAllocation = AuditActions.SimulateOrderAllocation;
+        public const string ConfirmContractDelivery = AuditActions.ConfirmContractDelivery;
         public const string RecordPostContractReview = AuditActions.RecordPostContractReview;
         public const string ExportAuditLogs = AuditActions.ExportAuditLogs;
     }
@@ -165,15 +166,43 @@ public class AuditLogService
         var skipLong = ((long)pageNumber - 1L) * pageSize;
         var skip = (int)Math.Clamp(skipLong, 0L, int.MaxValue);
 
-        var logs = totalCount == 0
-            ? new List<AuditLogListItemViewModel>()
-            : await ProjectToViewModels(
-                query
-                    .OrderByDescending(x => x.ActionTime)
-                    .ThenByDescending(x => x.LogId)
-                    .Skip(skip)
-                    .Take(pageSize))
+        List<AuditLogListItemViewModel> logs;
+        if (totalCount == 0)
+        {
+            logs = new List<AuditLogListItemViewModel>();
+        }
+        else
+        {
+            var pageIds = await query
+                .OrderByDescending(x => x.ActionTime)
+                .ThenByDescending(x => x.LogId)
+                .Skip(skip)
+                .Take(pageSize)
+                .Select(x => x.LogId)
                 .ToListAsync();
+
+            if (pageIds.Count == 0)
+            {
+                logs = new List<AuditLogListItemViewModel>();
+            }
+            else
+            {
+                var rowsById = await ProjectToViewModels(
+                    _context.AuditLogs
+                        .AsNoTracking()
+                        .Where(x => pageIds.Contains(x.LogId)))
+                    .ToDictionaryAsync(x => x.LogId);
+
+                logs = new List<AuditLogListItemViewModel>(pageIds.Count);
+                foreach (var id in pageIds)
+                {
+                    if (rowsById.TryGetValue(id, out var row))
+                    {
+                        logs.Add(row);
+                    }
+                }
+            }
+        }
 
         SanitizeLogs(logs);
 
@@ -221,12 +250,32 @@ public class AuditLogService
             : actionType.Trim();
 
         var query = BuildFilteredQuery(keyword, actionType, userId, fromDate, toDate);
-        var logs = await ProjectToViewModels(
-                query
-                    .OrderByDescending(x => x.ActionTime)
-                    .ThenByDescending(x => x.LogId)
-                    .Take(maxRows))
+        var exportIds = await query
+            .OrderByDescending(x => x.ActionTime)
+            .ThenByDescending(x => x.LogId)
+            .Take(maxRows)
+            .Select(x => x.LogId)
             .ToListAsync();
+
+        var logs = new List<AuditLogListItemViewModel>(exportIds.Count);
+        const int chunkSize = 500;
+        for (var offset = 0; offset < exportIds.Count; offset += chunkSize)
+        {
+            var chunk = exportIds.Skip(offset).Take(chunkSize).ToList();
+            var rowsById = await ProjectToViewModels(
+                _context.AuditLogs
+                    .AsNoTracking()
+                    .Where(x => chunk.Contains(x.LogId)))
+                .ToDictionaryAsync(x => x.LogId);
+
+            foreach (var id in chunk)
+            {
+                if (rowsById.TryGetValue(id, out var row))
+                {
+                    logs.Add(row);
+                }
+            }
+        }
 
         SanitizeLogs(logs);
         return logs;
@@ -347,7 +396,6 @@ public class AuditLogService
         var query =
             _context.AuditLogs
                 .AsNoTracking()
-                .Include(x => x.User)
                 .AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(keyword))

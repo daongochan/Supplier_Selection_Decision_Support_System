@@ -25,6 +25,7 @@ CREATE TABLE TopsisResults (
     DistanceToNIS         DECIMAL(18,6)  NOT NULL,
     ClosenessCoefficient  DECIMAL(10,6)  NOT NULL,
     RankNo                INT            NOT NULL,
+    InputFingerprint      NVARCHAR(64)   NULL,
     CalculatedAt          DATETIME2      NOT NULL CONSTRAINT DF_Topsis_CalculatedAt DEFAULT (SYSDATETIME()),
     CONSTRAINT PK_TopsisResults PRIMARY KEY (ResultID),
     CONSTRAINT UQ_TopsisResult UNIQUE (BatchID, SupplierID),

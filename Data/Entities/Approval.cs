@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -41,4 +41,10 @@ public partial class Approval
     [ForeignKey("SelectedSupplierId")]
     [InverseProperty("Approvals")]
     public virtual Supplier? SelectedSupplier { get; set; }
+
+    [InverseProperty("Approval")]
+    public virtual ICollection<BatchRoundSnapshot> BatchRoundSnapshots { get; set; } = new List<BatchRoundSnapshot>();
+
+    [InverseProperty("Approval")]
+    public virtual ICollection<ContractAwardDelivery> ContractAwardDeliveries { get; set; } = new List<ContractAwardDelivery>();
 }

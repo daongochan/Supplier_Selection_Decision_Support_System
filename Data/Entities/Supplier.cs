@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -59,6 +59,9 @@ public partial class Supplier
 
     [InverseProperty("Supplier")]
     public virtual ICollection<TopsisResult> TopsisResults { get; set; } = new List<TopsisResult>();
+
+    [InverseProperty("Supplier")]
+    public virtual ICollection<ContractAwardDelivery> ContractAwardDeliveries { get; set; } = new List<ContractAwardDelivery>();
 
     [InverseProperty("Supplier")]
     public virtual ICollection<PostContractReview> PostContractReviews { get; set; } = new List<PostContractReview>();

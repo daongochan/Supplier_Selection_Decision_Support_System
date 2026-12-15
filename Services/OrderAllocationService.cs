@@ -5,12 +5,14 @@ using SupplierSelectionDSS.Models;
 namespace SupplierSelectionDSS.Services;
 
 /// <summary>
-/// Multi-Sourcing Order Allocation optimizer using exact Two-Phase Simplex Linear Programming
+/// Multi-Sourcing Order Allocation simulator using exact Two-Phase Simplex LP relaxation
+/// paired with discrete step-quantized Branch-and-Bound and decimal post-quantization verification
 /// (Ghodsypour &amp; O'Brien / TOPSIS Total Value of Purchasing objective).
 /// </summary>
 public class OrderAllocationService
 {
     private const double Eps = 1e-9;
+    private const int MaxBranchNodes = 4000;
 
     public OrderAllocationRequest BuildDefaultRequest(DecisionResultViewModel decisionResult)
     {
@@ -54,17 +56,19 @@ public class OrderAllocationService
         var inputs = new List<OrderAllocationSupplierInput>(ranked.Count);
         foreach (var r in ranked)
         {
-            double price = 100.0;
-            double lead = 0.0;
+            var price = 0.0;
+            var hasVerifiedPrice = false;
+            var lead = 0.0;
 
             if (whatIfBySupplier.TryGetValue(r.SupplierId, out var row))
             {
-                if (priceCritIdx >= 0 && priceCritIdx < row.Scores.Count && row.Scores[priceCritIdx] > 0)
+                if (priceCritIdx >= 0 && priceCritIdx < row.Scores.Count && double.IsFinite(row.Scores[priceCritIdx]) && row.Scores[priceCritIdx] > 0)
                 {
                     price = Math.Round(row.Scores[priceCritIdx], 2, MidpointRounding.AwayFromZero);
+                    hasVerifiedPrice = price > 0.0;
                 }
 
-                if (leadCritIdx >= 0 && leadCritIdx < row.Scores.Count && row.Scores[leadCritIdx] >= 0)
+                if (leadCritIdx >= 0 && leadCritIdx < row.Scores.Count && double.IsFinite(row.Scores[leadCritIdx]) && row.Scores[leadCritIdx] >= 0)
                 {
                     lead = Math.Round(row.Scores[leadCritIdx], 2, MidpointRounding.AwayFromZero);
                 }
@@ -78,6 +82,7 @@ public class OrderAllocationService
                 RankNo = r.RankNo,
                 ClosenessCoefficient = (double)r.ClosenessCoefficient,
                 UnitPrice = price,
+                HasVerifiedUnitPrice = hasVerifiedPrice,
                 LeadTimeDays = lead,
                 MinQuantity = 0.0,
                 MaxCapacity = defaultDemand
@@ -88,6 +93,10 @@ public class OrderAllocationService
         {
             TotalDemand = defaultDemand,
             MaxSupplierSharePercent = defaultMaxShare,
+            BudgetCeiling = null,
+            QuantityStep = 0.01m,
+            RequireIntegerQuantities = false,
+            QuantityUnit = "unit",
             Suppliers = inputs
         };
     }
@@ -96,88 +105,380 @@ public class OrderAllocationService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var unit = string.IsNullOrWhiteSpace(request.QuantityUnit) ? "unit" : request.QuantityUnit.Trim();
+        var effectiveStep = request.RequireIntegerQuantities ? 1m : request.QuantityStep;
         var suppliers = request.Suppliers ?? new List<OrderAllocationSupplierInput>();
+        var hasUnverifiedPrices = suppliers.Any(s => !s.HasVerifiedUnitPrice || !double.IsFinite(s.UnitPrice) || s.UnitPrice <= 0.0);
+
         if (suppliers.Count == 0)
         {
-            return InfeasibleResult(request, "At least one ranked supplier is required for order allocation.");
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "At least one ranked supplier is required for order allocation.");
         }
 
-        if (!double.IsFinite(request.TotalDemand) || request.TotalDemand <= 0.0)
+        if (effectiveStep <= 0m || effectiveStep > 1_000_000m)
         {
-            return InfeasibleResult(request, "Total procurement demand must be a positive number.");
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Quantity step must be positive and at most 1,000,000.");
         }
 
-        var sharePct = Math.Clamp(
-            double.IsFinite(request.MaxSupplierSharePercent) ? request.MaxSupplierSharePercent : 100.0,
-            5.0,
-            100.0);
+        if (!TryToDecimal(request.TotalDemand, out var demandDec) || demandDec <= 0m)
+        {
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Total procurement demand must be a finite positive number.");
+        }
+
+        if (demandDec % effectiveStep != 0m)
+        {
+            return FailureResult(
+                request,
+                effectiveStep,
+                unit,
+                hasUnverifiedPrices,
+                "InvalidInput",
+                string.Create(CultureInfo.InvariantCulture, $"Total demand ({demandDec:0.####}) must be an exact multiple of quantity step ({effectiveStep:0.####})."));
+        }
+
+        decimal totalUnitsDec;
+        try
+        {
+            totalUnitsDec = demandDec / effectiveStep;
+            if (totalUnitsDec > 1_000_000_000_000m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Quantized total demand exceeds solver integer capacity.");
+            }
+        }
+        catch (OverflowException)
+        {
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Total demand divided by quantity step overflows solver limits.");
+        }
+
+        var totalUnitsN = (long)totalUnitsDec;
+
+        if (!TryToDecimal(request.MaxSupplierSharePercent, out var sharePctDec) || sharePctDec <= 0m || sharePctDec > 100m)
+        {
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Max single-supplier share percentage must be greater than 0 and at most 100.");
+        }
+
+        decimal? budgetDec = null;
+        if (request.BudgetCeiling.HasValue)
+        {
+            if (!TryToDecimal(request.BudgetCeiling.Value, out var bDec) || bDec <= 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Budget ceiling must be a finite positive number when specified.");
+            }
+
+            if (hasUnverifiedPrices)
+            {
+                return FailureResult(
+                    request,
+                    effectiveStep,
+                    unit,
+                    hasUnverifiedPrices,
+                    "InvalidInput",
+                    "Budget ceiling cannot be verified because one or more suppliers lack a verified positive unit price.");
+            }
+
+            budgetDec = bDec;
+        }
+
+        decimal? maxLeadDec = null;
+        if (request.MaxWeightedLeadTime.HasValue)
+        {
+            if (!TryToDecimal(request.MaxWeightedLeadTime.Value, out var ltLimitDec) || ltLimitDec <= 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Max weighted lead time must be a finite positive number when specified.");
+            }
+
+            maxLeadDec = ltLimitDec;
+        }
 
         var m = suppliers.Count;
-        var cc = suppliers.Select(s => Math.Max(0.0, s.ClosenessCoefficient)).ToArray();
-        var prices = suppliers.Select(s => Math.Max(0.0, s.UnitPrice)).ToArray();
-        var leads = suppliers.Select(s => Math.Max(0.0, s.LeadTimeDays)).ToArray();
-        var minQ = suppliers.Select(s => s.MinQuantity).ToArray();
-        var maxCap = suppliers.Select(s => s.MaxCapacity).ToArray();
+        var ccDec = new decimal[m];
+        var priceDec = new decimal[m];
+        var leadDec = new decimal[m];
+        var minDec = new decimal[m];
+        var maxCapDec = new decimal[m];
+        var identityKeys = new string[m];
 
-        var (feasible, reason, quantities) = SolveLpCore(
-            cc,
-            prices,
-            leads,
-            minQ,
-            maxCap,
-            request.TotalDemand,
-            sharePct,
-            request.BudgetCeiling,
-            request.MaxWeightedLeadTime);
+        var seenIds = new HashSet<int>();
+        var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (!feasible)
-        {
-            return InfeasibleResult(request, reason ?? "No feasible allocation satisfies all capacity, diversification, and budget constraints.");
-        }
-
-        var capPerSupplier = (sharePct / 100.0) * request.TotalDemand;
-        var hasLeadData = leads.Any(t => t > Eps);
-        double totalTvp = 0.0;
-        double totalCost = 0.0;
-        double totalLeadQty = 0.0;
-        double hhiSum = 0.0;
-        int awardedCount = 0;
-
-        var items = new List<OrderAllocationItemResult>(m);
         for (var i = 0; i < m; i++)
         {
             var s = suppliers[i];
-            var q = Math.Round(Math.Max(0.0, quantities[i]), 4, MidpointRounding.AwayFromZero);
-            var share = request.TotalDemand > 0 ? (q / request.TotalDemand) * 100.0 : 0.0;
-            var lineCost = Math.Round(q * prices[i], 2, MidpointRounding.AwayFromZero);
-            var tvpContrib = Math.Round(q * cc[i], 4, MidpointRounding.AwayFromZero);
-            var effCap = Math.Min(maxCap[i], capPerSupplier);
-
-            totalTvp += q * cc[i];
-            totalCost += q * prices[i];
-            totalLeadQty += q * leads[i];
-
-            if (q > 1e-3)
+            if (s == null)
             {
-                awardedCount++;
-                var frac = q / request.TotalDemand;
-                hhiSum += (frac * 100.0) * (frac * 100.0);
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", "Supplier entry cannot be null.");
             }
 
+            if (s.SupplierId > 0 && !seenIds.Add(s.SupplierId))
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Duplicate supplier ID ({s.SupplierId}) is not allowed.");
+            }
+
+            var normCode = string.IsNullOrWhiteSpace(s.SupplierCode) ? null : s.SupplierCode.Trim().ToUpperInvariant();
+            if (s.SupplierId <= 0 && normCode == null)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier row #{i + 1} must provide a positive SupplierId or non-empty SupplierCode.");
+            }
+
+            if (normCode != null && !seenCodes.Add(normCode))
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Duplicate supplier code '{normCode}' is not allowed.");
+            }
+
+            identityKeys[i] = s.SupplierId > 0 ? $"id:{s.SupplierId}" : $"code:{normCode}";
+
+            if (!TryToDecimal(s.ClosenessCoefficient, out var cVal) || cVal < 0m || cVal > 1.000001m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier #{i + 1}: ClosenessCoefficient must be finite and within [0, 1].");
+            }
+
+            if (!TryToDecimal(s.UnitPrice, out var pVal) || pVal < 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier #{i + 1}: UnitPrice must be finite and non-negative.");
+            }
+
+            if (!TryToDecimal(s.LeadTimeDays, out var lVal) || lVal < 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier #{i + 1}: LeadTimeDays must be finite and non-negative.");
+            }
+
+            if (!TryToDecimal(s.MinQuantity, out var minVal) || minVal < 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier #{i + 1}: MinQuantity cannot be negative.");
+            }
+
+            if (!TryToDecimal(s.MaxCapacity, out var maxVal) || maxVal < 0m)
+            {
+                return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "InvalidInput", $"Supplier #{i + 1}: MaxCapacity cannot be negative.");
+            }
+
+            ccDec[i] = cVal;
+            priceDec[i] = pVal;
+            leadDec[i] = lVal;
+            minDec[i] = minVal;
+            maxCapDec[i] = maxVal;
+        }
+
+        var shareCapDec = (sharePctDec / 100m) * demandDec;
+        var effCapDec = new decimal[m];
+        var lb = new long[m];
+        var ub = new long[m];
+        decimal sumMinCont = 0m;
+        decimal sumUpperCont = 0m;
+        long sumL = 0;
+        long sumU = 0;
+
+        for (var i = 0; i < m; i++)
+        {
+            effCapDec[i] = Math.Min(maxCapDec[i], shareCapDec);
+            if (minDec[i] > effCapDec[i] + 1e-9m)
+            {
+                return FailureResult(
+                    request,
+                    effectiveStep,
+                    unit,
+                    hasUnverifiedPrices,
+                    "Infeasible",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Infeasible floor for supplier #{i + 1}: minimum order {minDec[i]:0.####} exceeds effective ceiling {effCapDec[i]:0.####}."));
+            }
+
+            lb[i] = (long)decimal.Ceiling(minDec[i] / effectiveStep);
+            ub[i] = (long)decimal.Floor(effCapDec[i] / effectiveStep);
+            if (lb[i] > ub[i])
+            {
+                return FailureResult(
+                    request,
+                    effectiveStep,
+                    unit,
+                    hasUnverifiedPrices,
+                    "Infeasible",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"No quantized multiple of step {effectiveStep:0.####} exists between floor ({minDec[i]:0.####}) and effective ceiling ({effCapDec[i]:0.####}) for supplier #{i + 1}."));
+            }
+
+            sumMinCont += minDec[i];
+            sumUpperCont += effCapDec[i];
+            sumL += lb[i];
+            sumU += ub[i];
+        }
+
+        if (sumMinCont > demandDec + 1e-9m || sumL > totalUnitsN)
+        {
+            return FailureResult(
+                request,
+                effectiveStep,
+                unit,
+                hasUnverifiedPrices,
+                "Infeasible",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Sum of minimum supplier commitments ({sumMinCont:0.####}) exceeds total demand ({demandDec:0.####})."));
+        }
+
+        if (sumUpperCont + 1e-9m < demandDec || sumU < totalUnitsN)
+        {
+            return FailureResult(
+                request,
+                effectiveStep,
+                unit,
+                hasUnverifiedPrices,
+                "Infeasible",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Combined effective supplier capacity ({sumUpperCont:0.####}) cannot cover total demand ({demandDec:0.####}) under {sharePctDec:0.#}% share cap."));
+        }
+
+        if (budgetDec.HasValue)
+        {
+            decimal minExactCost = 0m;
+            decimal minRoundedCost = 0m;
+            for (var i = 0; i < m; i++)
+            {
+                var qMin = lb[i] * effectiveStep;
+                minExactCost += qMin * priceDec[i];
+                minRoundedCost += Math.Round(qMin * priceDec[i], 2, MidpointRounding.AwayFromZero);
+            }
+
+            if (minExactCost > budgetDec.Value || minRoundedCost > budgetDec.Value)
+            {
+                return FailureResult(
+                    request,
+                    effectiveStep,
+                    unit,
+                    hasUnverifiedPrices,
+                    "Infeasible",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Budget ceiling ({budgetDec.Value:0.##}) is lower than mandatory minimum-order cost ({Math.Max(minExactCost, minRoundedCost):0.##})."));
+            }
+        }
+
+        if (maxLeadDec.HasValue)
+        {
+            decimal minLeadSum = 0m;
+            for (var i = 0; i < m; i++)
+            {
+                minLeadSum += (lb[i] * effectiveStep) * leadDec[i];
+            }
+
+            if (minLeadSum > maxLeadDec.Value * demandDec)
+            {
+                return FailureResult(
+                    request,
+                    effectiveStep,
+                    unit,
+                    hasUnverifiedPrices,
+                    "Infeasible",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Max weighted lead time ({maxLeadDec.Value:0.##} days) cannot be met with current minimum supplier commitments."));
+            }
+        }
+
+        var problem = new QuantizedProblem(
+            m,
+            effectiveStep,
+            demandDec,
+            totalUnitsN,
+            shareCapDec,
+            budgetDec,
+            maxLeadDec,
+            request.RequireIntegerQuantities,
+            ccDec,
+            priceDec,
+            leadDec,
+            minDec,
+            maxCapDec,
+            identityKeys);
+
+        var (solverStatus, failReason, bestK) = SolveQuantizedBranchAndBound(problem, lb, ub);
+        if (bestK == null || solverStatus is "Infeasible" or "Unresolved" or "InvalidInput")
+        {
+            return FailureResult(
+                request,
+                effectiveStep,
+                unit,
+                hasUnverifiedPrices,
+                solverStatus,
+                failReason ?? "No feasible quantized allocation satisfies all capacity, diversification, and budget constraints.");
+        }
+
+        var qDec = new decimal[m];
+        var lineCostsDec = new decimal[m];
+        var tvpContribDec = new decimal[m];
+        decimal totalExactCostDec = 0m;
+        decimal totalRoundedCostDec = 0m;
+        decimal totalTvpDec = 0m;
+        decimal totalLeadQtyDec = 0m;
+
+        var groupedQuantities = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < m; i++)
+        {
+            qDec[i] = bestK[i] * effectiveStep;
+            var exactCost = qDec[i] * priceDec[i];
+            var lineCost = Math.Round(exactCost, 2, MidpointRounding.AwayFromZero);
+            var tvpContrib = Math.Round(qDec[i] * ccDec[i], 4, MidpointRounding.AwayFromZero);
+
+            lineCostsDec[i] = lineCost;
+            tvpContribDec[i] = tvpContrib;
+
+            totalExactCostDec += exactCost;
+            totalRoundedCostDec += lineCost;
+            totalTvpDec += qDec[i] * ccDec[i];
+            totalLeadQtyDec += qDec[i] * leadDec[i];
+
+            groupedQuantities[identityKeys[i]] = groupedQuantities.TryGetValue(identityKeys[i], out var acc)
+                ? acc + qDec[i]
+                : qDec[i];
+        }
+
+        // Strict post-quantization constraint verification gate (decimal)
+        var postCheck = VerifyPostConditions(problem, qDec, lineCostsDec, totalExactCostDec, totalRoundedCostDec, totalLeadQtyDec, groupedQuantities);
+        if (postCheck != null)
+        {
+            return FailureResult(request, effectiveStep, unit, hasUnverifiedPrices, "Unresolved", postCheck);
+        }
+
+        var hasLeadData = leadDec.Any(t => t > 0m);
+        decimal hhiSumDec = 0m;
+        int awardedCount = 0;
+        foreach (var kvp in groupedQuantities)
+        {
+            if (kvp.Value > 0m)
+            {
+                awardedCount++;
+                var sharePctActual = (kvp.Value / demandDec) * 100m;
+                hhiSumDec += sharePctActual * sharePctActual;
+            }
+        }
+
+        var items = new List<OrderAllocationItemResult>(m);
+        var roundingTol = Math.Max(0.01m, effectiveStep);
+        for (var i = 0; i < m; i++)
+        {
+            var s = suppliers[i];
+            var q = qDec[i];
+            var sharePctActual = (q / demandDec) * 100m;
+            var effCap = effCapDec[i];
+
             string binding;
-            if (q <= 1e-4)
+            if (q == 0m)
             {
                 binding = "Not Awarded";
             }
-            else if (Math.Abs(q - capPerSupplier) <= 1e-2 && capPerSupplier <= maxCap[i] + 1e-2 && sharePct < 99.99)
+            else if (sharePctDec < 99.99m && Math.Abs(q - shareCapDec) <= roundingTol && shareCapDec <= maxCapDec[i] + roundingTol)
             {
                 binding = "Diversification Cap";
             }
-            else if (Math.Abs(q - effCap) <= 1e-2)
+            else if (Math.Abs(q - effCap) <= roundingTol)
             {
                 binding = "Capacity Ceiling";
             }
-            else if (minQ[i] > 1e-4 && Math.Abs(q - minQ[i]) <= 1e-2)
+            else if (minDec[i] > 0m && Math.Abs(q - minDec[i]) <= roundingTol)
             {
                 binding = "Minimum Floor";
             }
@@ -192,12 +493,16 @@ public class OrderAllocationService
                 SupplierCode = s.SupplierCode,
                 SupplierName = s.SupplierName,
                 RankNo = s.RankNo,
-                ClosenessCoefficient = Math.Round(cc[i], 6),
-                UnitPrice = Math.Round(prices[i], 2),
-                AllocatedQuantity = Math.Round(q, 2, MidpointRounding.AwayFromZero),
-                AllocatedSharePercent = Math.Round(share, 2, MidpointRounding.AwayFromZero),
-                LineCost = lineCost,
-                TvpContribution = tvpContrib,
+                ClosenessCoefficient = Math.Round((double)ccDec[i], 6),
+                UnitPrice = Math.Round((double)priceDec[i], 2),
+                HasVerifiedUnitPrice = s.HasVerifiedUnitPrice && priceDec[i] > 0m,
+                LeadTimeDays = Math.Round((double)leadDec[i], 2),
+                MinQuantity = (double)minDec[i],
+                MaxCapacity = (double)maxCapDec[i],
+                AllocatedQuantity = (double)q,
+                AllocatedSharePercent = (double)Math.Round(sharePctActual, 2, MidpointRounding.AwayFromZero),
+                LineCost = (double)lineCostsDec[i],
+                TvpContribution = (double)tvpContribDec[i],
                 BindingStatus = binding
             });
         }
@@ -207,19 +512,20 @@ public class OrderAllocationService
         for (var i = 1; i < m; i++)
         {
             if (suppliers[i].RankNo < suppliers[bestIdx].RankNo ||
-                (suppliers[i].RankNo == suppliers[bestIdx].RankNo && cc[i] > cc[bestIdx]))
+                (suppliers[i].RankNo == suppliers[bestIdx].RankNo && ccDec[i] > ccDec[bestIdx]))
             {
                 bestIdx = i;
             }
         }
 
-        var singleSourceTvp = Math.Round(request.TotalDemand * cc[bestIdx], 4, MidpointRounding.AwayFromZero);
-        var singleSourceCost = Math.Round(request.TotalDemand * prices[bestIdx], 2, MidpointRounding.AwayFromZero);
-        var tvpRetention = singleSourceTvp > Eps
-            ? Math.Round((totalTvp / singleSourceTvp) * 100.0, 2, MidpointRounding.AwayFromZero)
+        var singleSourceTvpDec = Math.Round(demandDec * ccDec[bestIdx], 4, MidpointRounding.AwayFromZero);
+        var singleSourceCostDec = Math.Round(demandDec * priceDec[bestIdx], 2, MidpointRounding.AwayFromZero);
+        var totalTvpRoundedDec = Math.Round(totalTvpDec, 4, MidpointRounding.AwayFromZero);
+        var tvpRetention = singleSourceTvpDec > 0m
+            ? (double)Math.Round((totalTvpDec / singleSourceTvpDec) * 100m, 2, MidpointRounding.AwayFromZero)
             : 100.0;
-        var costDelta = Math.Round(totalCost - singleSourceCost, 2, MidpointRounding.AwayFromZero);
-        var hhi = Math.Round(hhiSum, 1, MidpointRounding.AwayFromZero);
+        var costDelta = (double)Math.Round(totalRoundedCostDec - singleSourceCostDec, 2, MidpointRounding.AwayFromZero);
+        var hhi = (double)Math.Round(hhiSumDec, 1, MidpointRounding.AwayFromZero);
         var band = hhi < 5000.0
             ? "Diversified"
             : (hhi <= 7500.0 ? "Moderate Concentration" : "High Concentration");
@@ -227,24 +533,692 @@ public class OrderAllocationService
         return new OrderAllocationResultViewModel
         {
             IsFeasible = true,
-            TotalDemand = Math.Round(request.TotalDemand, 2),
-            MaxSupplierSharePercent = sharePct,
+            SolverStatus = solverStatus,
+            TotalDemand = (double)demandDec,
+            QuantityStepUsed = effectiveStep,
+            QuantityUnit = unit,
+            IsSimulationOnly = true,
+            HasUnverifiedPrices = hasUnverifiedPrices,
+            MaxSupplierSharePercent = (double)sharePctDec,
             BudgetCeiling = request.BudgetCeiling,
-            TotalValueOfPurchasing = Math.Round(totalTvp, 4, MidpointRounding.AwayFromZero),
-            WeightedAverageCloseness = Math.Round(totalTvp / request.TotalDemand, 6, MidpointRounding.AwayFromZero),
-            TotalProcurementCost = Math.Round(totalCost, 2, MidpointRounding.AwayFromZero),
+            TotalValueOfPurchasing = (double)totalTvpRoundedDec,
+            WeightedAverageCloseness = (double)Math.Round(totalTvpDec / demandDec, 6, MidpointRounding.AwayFromZero),
+            TotalProcurementCost = (double)totalRoundedCostDec,
             WeightedAverageLeadTime = hasLeadData
-                ? Math.Round(totalLeadQty / request.TotalDemand, 2, MidpointRounding.AwayFromZero)
+                ? (double)Math.Round(totalLeadQtyDec / demandDec, 2, MidpointRounding.AwayFromZero)
                 : null,
             ActiveSuppliersAwarded = awardedCount,
             HerfindahlHirschmanIndex = hhi,
             ConcentrationBand = band,
-            SingleSourceTvp = singleSourceTvp,
-            SingleSourceCost = singleSourceCost,
+            SingleSourceTvp = (double)singleSourceTvpDec,
+            SingleSourceCost = (double)singleSourceCostDec,
             TvpRetentionPercent = tvpRetention,
             CostDeltaVsSingleSource = costDelta,
             Allocations = items
         };
+    }
+
+    private sealed record QuantizedProblem(
+        int M,
+        decimal Step,
+        decimal DemandDec,
+        long TotalUnitsN,
+        decimal ShareCapDec,
+        decimal? BudgetDec,
+        decimal? MaxLeadDec,
+        bool RequireInteger,
+        decimal[] CcDec,
+        decimal[] PriceDec,
+        decimal[] LeadDec,
+        decimal[] MinDec,
+        decimal[] MaxCapDec,
+        string[] IdentityKeys);
+
+    private static (string Status, string? FailReason, long[]? BestK) SolveQuantizedBranchAndBound(
+        QuantizedProblem problem,
+        long[] rootLb,
+        long[] rootUb)
+    {
+        var m = problem.M;
+        var ccDouble = new double[m];
+        var stepPricesDouble = new double[m];
+        var stepLeadsDouble = new double[m];
+        for (var i = 0; i < m; i++)
+        {
+            ccDouble[i] = (double)problem.CcDec[i];
+            stepPricesDouble[i] = (double)(problem.PriceDec[i] * problem.Step);
+            stepLeadsDouble[i] = (double)(problem.LeadDec[i] * problem.Step);
+        }
+
+        double? lpBudgetRhs = problem.BudgetDec.HasValue ? (double)problem.BudgetDec.Value + 1e-7 : null;
+        double? lpLeadLimit = problem.MaxLeadDec.HasValue ? (double)problem.MaxLeadDec.Value + 1e-9 : null;
+
+        long[]? bestK = null;
+        decimal bestTvpDec = decimal.MinValue;
+        decimal bestCostDec = decimal.MaxValue;
+        double bestTvpDouble = double.NegativeInfinity;
+
+        void ConsiderCandidate(long[] cand)
+        {
+            if (!EvaluateCandidateDecimal(problem, cand, out var tvpDec, out var costDec))
+            {
+                return;
+            }
+
+            if (bestK == null ||
+                tvpDec > bestTvpDec ||
+                (tvpDec == bestTvpDec && costDec < bestCostDec) ||
+                (tvpDec == bestTvpDec && costDec == bestCostDec && IsLexicographicallyPreferred(cand, bestK)))
+            {
+                bestK = (long[])cand.Clone();
+                bestTvpDec = tvpDec;
+                bestCostDec = costDec;
+                bestTvpDouble = (double)(tvpDec / problem.Step);
+            }
+        }
+
+        var rootEval = EvaluateNode(problem, ccDouble, stepPricesDouble, stepLeadsDouble, lpBudgetRhs, lpLeadLimit, rootLb, rootUb);
+        if (!rootEval.Feasible || rootEval.StepQuantities == null)
+        {
+            return ("Infeasible", rootEval.Reason, null);
+        }
+
+        TryPrimalHeuristic(problem, rootEval.StepQuantities, rootLb, rootUb, ConsiderCandidate);
+        if (rootEval.AllIntegral && EvaluateCandidateDecimal(problem, rootEval.RoundedK!, out _, out _))
+        {
+            ConsiderCandidate(rootEval.RoundedK!);
+            return ("Optimal", null, bestK);
+        }
+
+        var queue = new PriorityQueue<(long[] Lb, long[] Ub, double[] StepQ, long[]? RoundedK, bool AllIntegral, double UpperBound), double>();
+        queue.Enqueue(
+            ((long[])rootLb.Clone(), (long[])rootUb.Clone(), rootEval.StepQuantities, rootEval.RoundedK, rootEval.AllIntegral, rootEval.UpperBound),
+            -rootEval.UpperBound);
+
+        var nodesProcessed = 0;
+        while (queue.Count > 0 && nodesProcessed < MaxBranchNodes)
+        {
+            var node = queue.Dequeue();
+            nodesProcessed++;
+
+            var pruneSlack = 1e-7 * Math.Max(1.0, Math.Abs(node.UpperBound));
+            if (bestK != null && node.UpperBound < bestTvpDouble - pruneSlack)
+            {
+                break;
+            }
+
+            if (node.AllIntegral && node.RoundedK != null && EvaluateCandidateDecimal(problem, node.RoundedK, out _, out _))
+            {
+                ConsiderCandidate(node.RoundedK);
+                continue;
+            }
+
+            TryPrimalHeuristic(problem, node.StepQ, node.Lb, node.Ub, ConsiderCandidate);
+
+            var branchIdx = SelectBranchVariable(problem, node.StepQ, node.Lb, node.Ub);
+            if (branchIdx < 0)
+            {
+                // Leaf box where all lb == ub
+                ConsiderCandidate(node.Lb);
+                continue;
+            }
+
+            var lo = node.Lb[branchIdx];
+            var hi = node.Ub[branchIdx];
+            var rawVal = node.StepQ[branchIdx];
+            long split;
+            if (Math.Abs(rawVal - Math.Round(rawVal)) > 1e-7)
+            {
+                split = Math.Clamp((long)Math.Floor(rawVal), lo, hi - 1);
+            }
+            else
+            {
+                split = (lo + hi) / 2;
+                if (split >= hi) split = hi - 1;
+            }
+
+            EnqueueChild(node.Lb, node.Ub, branchIdx, lo, split);
+            EnqueueChild(node.Lb, node.Ub, branchIdx, split + 1, hi);
+        }
+
+        if (queue.Count == 0 || (bestK != null && queue.TryPeek(out _, out var nextNegBound) && (-nextNegBound) < bestTvpDouble - 1e-7 * Math.Max(1.0, Math.Abs(bestTvpDouble))))
+        {
+            return bestK != null
+                ? ("Optimal", null, bestK)
+                : ("Infeasible", "No quantized integer-step allocation satisfies all demand, capacity, diversification, and budget constraints.", null);
+        }
+
+        return bestK != null
+            ? ("Feasible", null, bestK)
+            : ("Unresolved", "Branch-and-Bound node budget exhausted before finding a verified quantized feasible allocation.", null);
+
+        void EnqueueChild(long[] parentLb, long[] parentUb, int idx, long childLo, long childHi)
+        {
+            if (childLo > childHi)
+            {
+                return;
+            }
+
+            var cLb = (long[])parentLb.Clone();
+            var cUb = (long[])parentUb.Clone();
+            cLb[idx] = childLo;
+            cUb[idx] = childHi;
+
+            if (!PassesQuickBoxBounds(problem, cLb, cUb))
+            {
+                return;
+            }
+
+            if (cLb.SequenceEqual(cUb))
+            {
+                ConsiderCandidate(cLb);
+                return;
+            }
+
+            var eval = EvaluateNode(problem, ccDouble, stepPricesDouble, stepLeadsDouble, lpBudgetRhs, lpLeadLimit, cLb, cUb);
+            if (!eval.Feasible || eval.StepQuantities == null)
+            {
+                return;
+            }
+
+            var childSlack = 1e-7 * Math.Max(1.0, Math.Abs(eval.UpperBound));
+            if (bestK != null && eval.UpperBound < bestTvpDouble - childSlack)
+            {
+                return;
+            }
+
+            if (eval.AllIntegral && eval.RoundedK != null && EvaluateCandidateDecimal(problem, eval.RoundedK, out _, out _))
+            {
+                ConsiderCandidate(eval.RoundedK);
+                return;
+            }
+
+            queue.Enqueue((cLb, cUb, eval.StepQuantities, eval.RoundedK, eval.AllIntegral, eval.UpperBound), -eval.UpperBound);
+        }
+    }
+
+    private static (bool Feasible, string? Reason, double[]? StepQuantities, long[]? RoundedK, bool AllIntegral, double UpperBound) EvaluateNode(
+        QuantizedProblem problem,
+        double[] ccDouble,
+        double[] stepPricesDouble,
+        double[] stepLeadsDouble,
+        double? lpBudgetRhs,
+        double? lpLeadLimit,
+        long[] lb,
+        long[] ub)
+    {
+        var m = problem.M;
+        var minD = new double[m];
+        var maxD = new double[m];
+        for (var i = 0; i < m; i++)
+        {
+            minD[i] = lb[i];
+            maxD[i] = ub[i];
+        }
+
+        var (ok, reason, qStep) = SolveLpCore(
+            ccDouble,
+            stepPricesDouble,
+            stepLeadsDouble,
+            minD,
+            maxD,
+            problem.TotalUnitsN,
+            100.0,
+            lpBudgetRhs,
+            lpLeadLimit);
+
+        if (!ok)
+        {
+            return (false, reason, null, null, false, double.NegativeInfinity);
+        }
+
+        double ubObj = 0.0;
+        var allInt = true;
+        var rounded = new long[m];
+        long sumRounded = 0;
+
+        for (var i = 0; i < m; i++)
+        {
+            ubObj += ccDouble[i] * qStep[i];
+            var nearest = Math.Clamp((long)Math.Round(qStep[i]), lb[i], ub[i]);
+            rounded[i] = nearest;
+            sumRounded += nearest;
+            if (Math.Abs(qStep[i] - nearest) > 1e-6)
+            {
+                allInt = false;
+            }
+        }
+
+        if (sumRounded != problem.TotalUnitsN)
+        {
+            allInt = false;
+        }
+
+        return (true, null, qStep, allInt ? rounded : null, allInt, ubObj);
+    }
+
+    private static bool PassesQuickBoxBounds(QuantizedProblem problem, long[] lb, long[] ub)
+    {
+        long sumL = 0;
+        long sumU = 0;
+        decimal minExactCost = 0m;
+        decimal minLeadSum = 0m;
+
+        for (var i = 0; i < problem.M; i++)
+        {
+            if (lb[i] > ub[i])
+            {
+                return false;
+            }
+
+            sumL += lb[i];
+            sumU += ub[i];
+            var qMin = lb[i] * problem.Step;
+            if (problem.BudgetDec.HasValue)
+            {
+                minExactCost += qMin * problem.PriceDec[i];
+            }
+            if (problem.MaxLeadDec.HasValue)
+            {
+                minLeadSum += qMin * problem.LeadDec[i];
+            }
+        }
+
+        if (sumL > problem.TotalUnitsN || sumU < problem.TotalUnitsN)
+        {
+            return false;
+        }
+
+        if (problem.BudgetDec.HasValue && minExactCost > problem.BudgetDec.Value)
+        {
+            return false;
+        }
+
+        if (problem.MaxLeadDec.HasValue && minLeadSum > problem.MaxLeadDec.Value * problem.DemandDec)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static int SelectBranchVariable(QuantizedProblem problem, double[] stepQ, long[] lb, long[] ub)
+    {
+        var bestIdx = -1;
+        var bestFrac = 1e-6;
+        for (var i = 0; i < problem.M; i++)
+        {
+            if (lb[i] >= ub[i])
+            {
+                continue;
+            }
+
+            var frac = Math.Abs(stepQ[i] - Math.Round(stepQ[i]));
+            if (frac > bestFrac)
+            {
+                bestFrac = frac;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx >= 0)
+        {
+            return bestIdx;
+        }
+
+        long widest = 0;
+        for (var i = 0; i < problem.M; i++)
+        {
+            var span = ub[i] - lb[i];
+            if (span > widest)
+            {
+                widest = span;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    private static void TryPrimalHeuristic(
+        QuantizedProblem problem,
+        double[] stepQ,
+        long[] lb,
+        long[] ub,
+        Action<long[]> considerCandidate)
+    {
+        var m = problem.M;
+
+        // Candidate 1: Floor and greedy fill by CC (and cheapest/fastest when tight)
+        var kFloor = new long[m];
+        long sum = 0;
+        for (var i = 0; i < m; i++)
+        {
+            kFloor[i] = Math.Clamp((long)Math.Floor(stepQ[i] + 1e-9), lb[i], ub[i]);
+            sum += kFloor[i];
+        }
+
+        var rem = problem.TotalUnitsN - sum;
+        if (rem >= 0)
+        {
+            var byFracAndCc = Enumerable.Range(0, m)
+                .OrderByDescending(i => stepQ[i] - kFloor[i])
+                .ThenByDescending(i => problem.CcDec[i])
+                .ToArray();
+
+            var kCur = (long[])kFloor.Clone();
+            var left = rem;
+            foreach (var i in byFracAndCc)
+            {
+                if (left == 0) break;
+                var add = Math.Min(left, ub[i] - kCur[i]);
+                if (add > 0)
+                {
+                    kCur[i] += add;
+                    left -= add;
+                }
+            }
+
+            if (left == 0)
+            {
+                RepairAndHillClimb(problem, kCur, lb, ub, considerCandidate);
+            }
+        }
+
+        // Candidate 2: Fill remaining fractional demand starting from lowest cost / earliest rank
+        if (rem >= 0)
+        {
+            var kCheap = (long[])kFloor.Clone();
+            var left = rem;
+            foreach (var i in Enumerable.Range(0, m).OrderBy(i => problem.PriceDec[i]).ThenByDescending(i => problem.CcDec[i]))
+            {
+                if (left == 0) break;
+                var add = Math.Min(left, ub[i] - kCheap[i]);
+                if (add > 0)
+                {
+                    kCheap[i] += add;
+                    left -= add;
+                }
+            }
+
+            if (left == 0)
+            {
+                RepairAndHillClimb(problem, kCheap, lb, ub, considerCandidate);
+            }
+        }
+    }
+
+    private static void RepairAndHillClimb(
+        QuantizedProblem problem,
+        long[] k,
+        long[] lb,
+        long[] ub,
+        Action<long[]> considerCandidate)
+    {
+        var m = problem.M;
+        var working = (long[])k.Clone();
+
+        // Repair cost/lead violations by single-step swaps (-1 on donor, +1 on recipient)
+        for (var stepIter = 0; stepIter < 100; stepIter++)
+        {
+            if (EvaluateCandidateDecimal(problem, working, out _, out _))
+            {
+                break;
+            }
+
+            ComputeViolations(problem, working, out var costExcess, out var leadExcess);
+            var improved = false;
+            var bestI = -1;
+            var bestJ = -1;
+            var bestScore = decimal.MinValue;
+
+            for (var donor = 0; donor < m; donor++)
+            {
+                if (working[donor] <= lb[donor]) continue;
+                for (var recip = 0; recip < m; recip++)
+                {
+                    if (donor == recip || working[recip] >= ub[recip]) continue;
+                    working[donor]--;
+                    working[recip]++;
+                    ComputeViolations(problem, working, out var nCostEx, out var nLeadEx);
+                    if (nCostEx < costExcess || (nCostEx == costExcess && nLeadEx < leadExcess))
+                    {
+                        var deltaTvp = problem.CcDec[recip] - problem.CcDec[donor];
+                        var progress = (costExcess - nCostEx) + (leadExcess - nLeadEx);
+                        var score = progress > 0m ? deltaTvp : decimal.MinValue;
+                        if (!improved || (nCostEx == 0m && nLeadEx == 0m && (bestI < 0 || deltaTvp > bestScore)) || score > bestScore)
+                        {
+                            improved = true;
+                            bestI = recip;
+                            bestJ = donor;
+                            bestScore = score;
+                        }
+                    }
+                    working[donor]++;
+                    working[recip]--;
+                }
+            }
+
+            if (!improved)
+            {
+                break;
+            }
+
+            working[bestJ]--;
+            working[bestI]++;
+        }
+
+        if (!EvaluateCandidateDecimal(problem, working, out _, out _))
+        {
+            return;
+        }
+
+        considerCandidate(working);
+
+        // Local 1-step pairwise improvement swap
+        for (var iter = 0; iter < 64; iter++)
+        {
+            var changed = false;
+            for (var a = 0; a < m; a++)
+            {
+                if (working[a] >= ub[a]) continue;
+                for (var b = 0; b < m; b++)
+                {
+                    if (a == b || working[b] <= lb[b] || problem.CcDec[a] <= problem.CcDec[b]) continue;
+                    working[a]++;
+                    working[b]--;
+                    if (EvaluateCandidateDecimal(problem, working, out _, out _))
+                    {
+                        considerCandidate(working);
+                        changed = true;
+                        break;
+                    }
+                    working[a]--;
+                    working[b]++;
+                }
+                if (changed) break;
+            }
+            if (!changed) break;
+        }
+    }
+
+    private static void ComputeViolations(
+        QuantizedProblem problem,
+        long[] k,
+        out decimal costExcess,
+        out decimal leadExcess)
+    {
+        costExcess = 0m;
+        leadExcess = 0m;
+        decimal exactCost = 0m;
+        decimal roundedCost = 0m;
+        decimal leadSum = 0m;
+
+        for (var i = 0; i < problem.M; i++)
+        {
+            var q = k[i] * problem.Step;
+            if (problem.BudgetDec.HasValue)
+            {
+                var lc = q * problem.PriceDec[i];
+                exactCost += lc;
+                roundedCost += Math.Round(lc, 2, MidpointRounding.AwayFromZero);
+            }
+
+            if (problem.MaxLeadDec.HasValue)
+            {
+                leadSum += q * problem.LeadDec[i];
+            }
+        }
+
+        if (problem.BudgetDec.HasValue)
+        {
+            costExcess = Math.Max(0m, Math.Max(exactCost, roundedCost) - problem.BudgetDec.Value);
+        }
+
+        if (problem.MaxLeadDec.HasValue)
+        {
+            leadExcess = Math.Max(0m, leadSum - problem.MaxLeadDec.Value * problem.DemandDec);
+        }
+    }
+
+    private static bool EvaluateCandidateDecimal(
+        QuantizedProblem problem,
+        long[] k,
+        out decimal tvpDec,
+        out decimal costDec)
+    {
+        tvpDec = 0m;
+        costDec = 0m;
+        long sumK = 0;
+        decimal exactCost = 0m;
+        decimal leadSum = 0m;
+
+        for (var i = 0; i < problem.M; i++)
+        {
+            var q = k[i] * problem.Step;
+            sumK += k[i];
+            if (q < problem.MinDec[i] - 1e-9m || q > problem.MaxCapDec[i] + 1e-9m || q > problem.ShareCapDec + 1e-9m)
+            {
+                return false;
+            }
+
+            if (problem.RequireInteger && q != Math.Truncate(q))
+            {
+                return false;
+            }
+
+            tvpDec += q * problem.CcDec[i];
+            var lc = q * problem.PriceDec[i];
+            exactCost += lc;
+            costDec += Math.Round(lc, 2, MidpointRounding.AwayFromZero);
+            leadSum += q * problem.LeadDec[i];
+        }
+
+        if (sumK != problem.TotalUnitsN)
+        {
+            return false;
+        }
+
+        if (problem.BudgetDec.HasValue && (exactCost > problem.BudgetDec.Value || costDec > problem.BudgetDec.Value))
+        {
+            return false;
+        }
+
+        if (problem.MaxLeadDec.HasValue && leadSum > problem.MaxLeadDec.Value * problem.DemandDec)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static string? VerifyPostConditions(
+        QuantizedProblem problem,
+        decimal[] qDec,
+        decimal[] lineCostsDec,
+        decimal totalExactCostDec,
+        decimal totalRoundedCostDec,
+        decimal totalLeadQtyDec,
+        Dictionary<string, decimal> groupedQuantities)
+    {
+        decimal sumQ = 0m;
+        for (var i = 0; i < problem.M; i++)
+        {
+            var q = qDec[i];
+            if (q < 0m || q % problem.Step != 0m)
+            {
+                return $"Post-quantization gate failed: quantity for supplier #{i + 1} is negative or misaligned with step {problem.Step}.";
+            }
+
+            if (problem.RequireInteger && q != Math.Truncate(q))
+            {
+                return $"Post-quantization gate failed: integer quantity constraint violated on supplier #{i + 1}.";
+            }
+
+            if (q < problem.MinDec[i] - 1e-9m || q > problem.MaxCapDec[i] + 1e-9m || q > problem.ShareCapDec + 1e-9m)
+            {
+                return $"Post-quantization gate failed: floor/capacity/share cap violated on supplier #{i + 1}.";
+            }
+
+            sumQ += q;
+        }
+
+        if (sumQ != problem.DemandDec)
+        {
+            return $"Post-quantization gate failed: allocated demand {sumQ} != {problem.DemandDec}.";
+        }
+
+        foreach (var kvp in groupedQuantities)
+        {
+            if (kvp.Value > problem.ShareCapDec + 1e-9m)
+            {
+                return $"Post-quantization gate failed: grouped supplier '{kvp.Key}' exceeds diversification cap {problem.ShareCapDec}.";
+            }
+        }
+
+        if (problem.BudgetDec.HasValue && (totalExactCostDec > problem.BudgetDec.Value || totalRoundedCostDec > problem.BudgetDec.Value))
+        {
+            return $"Post-quantization gate failed: procurement cost exceeds budget ceiling ({problem.BudgetDec.Value:0.##}).";
+        }
+
+        if (problem.MaxLeadDec.HasValue && totalLeadQtyDec > problem.MaxLeadDec.Value * problem.DemandDec)
+        {
+            return "Post-quantization gate failed: weighted lead time exceeds maximum limit.";
+        }
+
+        _ = lineCostsDec;
+        return null;
+    }
+
+    private static bool IsLexicographicallyPreferred(long[] cand, long[] current)
+    {
+        for (var i = 0; i < cand.Length; i++)
+        {
+            if (cand[i] != current[i])
+            {
+                return cand[i] > current[i];
+            }
+        }
+        return false;
+    }
+
+    private static bool TryToDecimal(double value, out decimal result)
+    {
+        result = 0m;
+        if (!double.IsFinite(value))
+        {
+            return false;
+        }
+
+        try
+        {
+            result = Convert.ToDecimal(value);
+            return true;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
     }
 
     public static (bool IsFeasible, string? Reason, double[] Quantities) SolveLpCore(
@@ -346,29 +1320,21 @@ public class OrderAllocationService
             remLeadRhs = Math.Max(0.0, remLeadRhs);
         }
 
-        // Exact degenerate check: all demand satisfied by minimums
         if (remDemand <= 1e-7)
         {
             return (true, null, minQuantities.ToArray());
         }
 
-        // Standard Two-Phase Simplex in shifted variables x_i = Q_i - minQuantities[i] >= 0
-        // Constraints:
-        //   Row 0: sum(x_i) + a_0 = remDemand        (equality with artificial variable a_0)
-        //   Rows 1..m: x_i + s_i = effUpper[i] - L_i (upper bound slacks)
-        //   Optional budget row: sum(p_i * x_i) + s_B = remBudget
-        //   Optional lead row:   sum(t_i * x_i) + s_T = remLeadRhs
         var slackCount = m + (hasBudget ? 1 : 0) + (hasLead ? 1 : 0);
         var numRows = 1 + slackCount;
         var a0Col = m + slackCount;
-        var numCols = a0Col + 1; // +1 for a_0; rhs stored in col numCols
+        var numCols = a0Col + 1;
         var rhsCol = numCols;
         var objRow = numRows;
 
         var tab = new double[numRows + 1, numCols + 1];
         var basis = new int[numRows];
 
-        // Row 0: demand equality
         for (var j = 0; j < m; j++)
         {
             tab[0, j] = 1.0;
@@ -377,7 +1343,6 @@ public class OrderAllocationService
         tab[0, rhsCol] = remDemand;
         basis[0] = a0Col;
 
-        // Rows 1..m: shifted capacity upper bounds
         for (var i = 0; i < m; i++)
         {
             var r = 1 + i;
@@ -411,7 +1376,6 @@ public class OrderAllocationService
             basis[nextRow] = m + nextRow - 1;
         }
 
-        // Phase I objective: max -a_0 = sum_{j=0..m-1} x_j - remDemand  => z - sum(x_j) = -remDemand
         for (var j = 0; j < m; j++)
         {
             tab[objRow, j] = -1.0;
@@ -425,7 +1389,6 @@ public class OrderAllocationService
             return (false, "No feasible allocation exists inside the intersection of demand, budget, capacity, and diversification bounds.", Array.Empty<double>());
         }
 
-        // If artificial variable a_0 remains basic at zero value, pivot it out if possible
         for (var r = 0; r < numRows; r++)
         {
             if (basis[r] == a0Col)
@@ -441,17 +1404,18 @@ public class OrderAllocationService
             }
         }
 
-        // Phase II objective: max sum(CC_j * x_j)  => z - sum(CC_j * x_j) = 0
+        var maxCc = closeness.Length > 0 ? closeness.Max() : 1.0;
+        var ccScale = maxCc > 1e-12 ? 1.0 / maxCc : 1.0;
+
         for (var c = 0; c <= rhsCol; c++)
         {
             tab[objRow, c] = 0.0;
         }
         for (var j = 0; j < m; j++)
         {
-            tab[objRow, j] = -closeness[j];
+            tab[objRow, j] = -closeness[j] * ccScale;
         }
 
-        // Zero out reduced costs for current basic variables
         for (var r = 0; r < numRows; r++)
         {
             var basicCol = basis[r];
@@ -465,7 +1429,6 @@ public class OrderAllocationService
             }
         }
 
-        // Restrict entering variables to non-artificial columns (< a0Col)
         RunSimplex(tab, basis, numRows, objRow, rhsCol, allowedColsLimit: a0Col);
 
         var shiftedX = new double[m];
@@ -499,7 +1462,6 @@ public class OrderAllocationService
 
         for (var iter = 0; iter < 5000; iter++)
         {
-            // Bland's Rule: choose smallest column index with negative reduced cost
             var enterCol = -1;
             for (var c = 0; c < allowedColsLimit; c++)
             {
@@ -512,10 +1474,9 @@ public class OrderAllocationService
 
             if (enterCol < 0)
             {
-                break; // Optimal
+                break;
             }
 
-            // Minimum ratio test with Bland's Rule tie-break on smallest basis index
             var leaveRow = -1;
             var bestRatio = double.PositiveInfinity;
             var bestBasis = int.MaxValue;
@@ -542,7 +1503,7 @@ public class OrderAllocationService
 
             if (leaveRow < 0)
             {
-                break; // Unbounded guard
+                break;
             }
 
             Pivot(tab, basis, leaveRow, enterCol, totalRows, totalCols);
@@ -587,13 +1548,24 @@ public class OrderAllocationService
         basis[leaveRow] = enterCol;
     }
 
-    private static OrderAllocationResultViewModel InfeasibleResult(OrderAllocationRequest req, string reason)
+    private static OrderAllocationResultViewModel FailureResult(
+        OrderAllocationRequest req,
+        decimal effectiveStep,
+        string unit,
+        bool hasUnverifiedPrices,
+        string solverStatus,
+        string reason)
     {
         return new OrderAllocationResultViewModel
         {
             IsFeasible = false,
+            SolverStatus = solverStatus,
             InfeasibilityReason = reason,
             TotalDemand = req.TotalDemand,
+            QuantityStepUsed = effectiveStep,
+            QuantityUnit = unit,
+            IsSimulationOnly = true,
+            HasUnverifiedPrices = hasUnverifiedPrices,
             MaxSupplierSharePercent = req.MaxSupplierSharePercent,
             BudgetCeiling = req.BudgetCeiling
         };

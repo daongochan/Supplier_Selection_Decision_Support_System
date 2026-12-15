@@ -340,6 +340,8 @@ public class AHPService
         EnsureBatchIsEvaluating(batch.Status);
         BatchConcurrencyHelper.VerifyExpectedRowVersion(batch, model.RowVersion);
 
+        await EnsureSingleAhpModeAllowedAsync(model.BatchId);
+
         var criteria =
             batch.Criteria
                 .OrderBy(x => x.CriteriaCode)
@@ -648,6 +650,8 @@ public class AHPService
         EnsureBatchIsEvaluating(batch.Status);
         BatchConcurrencyHelper.VerifyExpectedRowVersion(batch, expectedRowVersion);
 
+        await EnsureSingleAhpModeAllowedAsync(batchId);
+
         var criteria =
             batch.Criteria
                 .OrderBy(x => x.CriteriaCode)
@@ -789,6 +793,12 @@ public class AHPService
                 var calculatedAt =
                     DateTime.UtcNow;
 
+                var (_, singleInputFingerprint) = DecisionLineageHelper.ComputeAhpInputFingerprint(
+                    criteria,
+                    comparisons,
+                    Array.Empty<AhpevaluatorAssignment>(),
+                    Array.Empty<AhpevaluatorComparison>());
+
                 // -------------------------------------------------
                 // Insert AHP result
                 // -------------------------------------------------
@@ -820,6 +830,12 @@ public class AHPService
 
                         N =
                             calculation.N,
+
+                        AhpMode =
+                            DecisionLineageHelper.ModeSingle,
+
+                        InputFingerprint =
+                            singleInputFingerprint,
 
                         CalculatedAt =
                             calculatedAt
@@ -938,6 +954,30 @@ public class AHPService
                 throw;
             }
         });
+    }
+
+    private async Task EnsureSingleAhpModeAllowedAsync(int batchId)
+    {
+        try
+        {
+            var hasGroupCommittee = await _context.AhpevaluatorAssignments
+                .AsNoTracking()
+                .AnyAsync(a => a.BatchId == batchId);
+
+            if (hasGroupCommittee)
+            {
+                throw new BusinessRuleException(
+                    "Đợt đánh giá đang áp dụng chế độ Group AHP theo hội đồng chuyên gia. Không thể ghi đè bằng ma trận AHP đơn.");
+            }
+        }
+        catch (BusinessRuleException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (GroupAHPService.IsSchemaMissingException(ex))
+        {
+            // Legacy DB without Group AHP schema tables
+        }
     }
 
     // =========================================================

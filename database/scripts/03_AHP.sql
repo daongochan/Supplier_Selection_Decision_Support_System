@@ -27,19 +27,22 @@ GO
 
 -- 3.2. Kết quả kiểm tra tính nhất quán AHP
 CREATE TABLE AHPResults (
-    AHPResultID   INT IDENTITY(1,1) NOT NULL,
-    BatchID       INT            NOT NULL,
-    LambdaMax     DECIMAL(10,6)  NOT NULL,
-    CIValue       DECIMAL(10,6)  NOT NULL,
-    RIValue       DECIMAL(10,6)  NOT NULL,
-    CRValue       DECIMAL(10,6)  NOT NULL,
-    IsConsistent  BIT            NOT NULL,
-    n             INT            NULL,          -- Số tiêu chí
-    CalculatedAt  DATETIME2      NOT NULL CONSTRAINT DF_AHPResults_CalculatedAt DEFAULT (SYSDATETIME()),
+    AHPResultID      INT IDENTITY(1,1) NOT NULL,
+    BatchID          INT            NOT NULL,
+    LambdaMax        DECIMAL(10,6)  NOT NULL,
+    CIValue          DECIMAL(10,6)  NOT NULL,
+    RIValue          DECIMAL(10,6)  NOT NULL,
+    CRValue          DECIMAL(10,6)  NOT NULL,
+    IsConsistent     BIT            NOT NULL,
+    n                INT            NULL,          -- Số tiêu chí
+    AhpMode          NVARCHAR(20)   NULL,
+    InputFingerprint NVARCHAR(64)   NULL,
+    CalculatedAt     DATETIME2      NOT NULL CONSTRAINT DF_AHPResults_CalculatedAt DEFAULT (SYSDATETIME()),
     CONSTRAINT PK_AHPResults PRIMARY KEY (AHPResultID),
     CONSTRAINT UQ_AHPResults_Batch UNIQUE (BatchID),
     CONSTRAINT FK_AHPResults_Batch FOREIGN KEY (BatchID) REFERENCES EvaluationBatches(BatchID),
-    CONSTRAINT CK_AHPResults_n CHECK (n IS NULL OR n > 0)
+    CONSTRAINT CK_AHPResults_n CHECK (n IS NULL OR n > 0),
+    CONSTRAINT CK_AHPResults_Mode CHECK (AhpMode IS NULL OR AhpMode IN (N'Single', N'Group'))
 );
 GO
 

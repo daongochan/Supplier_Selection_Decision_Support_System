@@ -110,7 +110,7 @@ flowchart TB
 | Automated tests | xUnit · FluentAssertions · Moq · Coverlet |
 | CI / tooling | GitHub Actions · Python verification tools |
 
-Cơ sở dữ liệu chuẩn của nhánh hiện tại có **18 bảng, 7 triggers, 2 views và 21 chỉ mục**. Ngoài các ràng buộc SQL, hệ thống sử dụng `RowVersion` để phát hiện xung đột cập nhật và `BatchRoundSnapshots` để lưu dữ liệu tại những thời điểm nghiệp vụ quan trọng.
+Cơ sở dữ liệu chuẩn của nhánh hiện tại có **26 bảng, 12 triggers, 2 views và 27 chỉ mục `IX_%`** (đồng bộ qua `database/01_schema.sql`, `database/scripts/`, và bản vá nâng cấp `database/patches/20261216_phase5_integrity_and_enterprise_readiness.sql`). Hệ thống sử dụng `RowVersion`, dấu vân tay dòng dõi quyết định (`DecisionLineageHelper`), `BatchRoundSnapshots` v2 để bảo đảm bất biến sau phê duyệt, và `ContractAwardDeliveries` làm căn cứ cho đánh giá hiệu suất sau hợp đồng.
 
 Xem chi tiết tại [Architecture](docs/ARCHITECTURE.md) và [Workflow & Permissions](docs/WORKFLOW-AND-PERMISSIONS.md).
 
@@ -385,10 +385,10 @@ Xem [QA test matrix](docs/qa/TEST_MATRIX.md) và [Performance](docs/PERFORMANCE.
 <details>
 <summary><strong>Giới hạn hiện tại và định hướng mở rộng</strong></summary>
 
-- Mỗi đợt đánh giá đang sử dụng **một ma trận AHP chung**. Hướng nghiên cứu Group AHP đa chuyên gia được ghi tại [GROUP-AHP-PROPOSAL](docs/proposals/GROUP-AHP-PROPOSAL.md).
-- Cơ chế giới hạn đăng nhập dùng bộ nhớ ứng dụng; môi trường nhiều instance cần xem xét giải pháp lưu trạng thái phân tán.
-- Việc đánh giá thứ hạng chịu ảnh hưởng của bộ tiêu chí, chất lượng dữ liệu đầu vào và các phán đoán chuyên gia.
-- Cần thử nghiệm về hiệu năng, bảo mật và nghiệp vụ trong điều kiện triển khai thực tế trước khi sử dụng ở quy mô sản xuất.
+- Hệ thống hỗ trợ cả **AHP đơn** và **Multi-Expert Group AHP (AIJ)** có giám sát đồng thuận hội đồng ($\sigma_{ij}, D_k$) và dấu vân tay dòng dõi quyết định từ phiếu chuyên gia tới phê duyệt. Tài liệu thiết kế gốc lưu tại [GROUP-AHP-PROPOSAL](docs/proposals/GROUP-AHP-PROPOSAL.md).
+- Ở chế độ mặc định một máy (`MultiInstance:Enabled = false`), khóa DataProtection lưu tại `App_Data/keys`; khi mở rộng nhiều instance, có thể bật `MultiInstance:Enabled = true` để chuyển sang `dbo.DataProtectionKeys` (`SqlXmlRepository`), bộ đếm khóa đăng nhập nguyên tử `dbo.AuthLoginAttempts` và kho báo cáo dùng chung.
+- Kết quả phân bổ đơn hàng LP là **mô phỏng tham khảo** (`IsSimulationOnly = true`), không tự động phát hành lệnh mua sang ERP. AI Copilot mặc định `Provider = Offline` và Webhooks mặc định tắt.
+- Cần thử nghiệm người dùng thật, hiệu năng/tải mục tiêu trên hạ tầng vận hành và rà soát bảo mật độc lập trước khi mở phạm vi sản xuất.
 
 </details>
 

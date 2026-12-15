@@ -179,6 +179,19 @@ public class CriteriaService
             return false;
         }
 
+        if (string.Equals(criterion.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            var inEvaluatingBatch = await _context.EvaluationBatches
+                .AsNoTracking()
+                .AnyAsync(b => b.Status == BatchStatus.Evaluating && b.Criteria.Any(c => c.CriteriaId == id));
+
+            if (inEvaluatingBatch)
+            {
+                throw new InvalidOperationException(
+                    "Cannot deactivate a criterion while it is used in an Evaluating batch.");
+            }
+        }
+
         criterion.Status = string.Equals(
                 criterion.Status,
                 EntityStatus.Active,
@@ -226,6 +239,9 @@ public class CriteriaService
                    .AsNoTracking()
                    .AnyAsync(x => x.CriteriaId == criteriaId)
                || await _context.AhppairwiseComparisons
+                   .AsNoTracking()
+                   .AnyAsync(x => x.CriteriaRowId == criteriaId || x.CriteriaColId == criteriaId)
+               || await _context.AhpevaluatorComparisons
                    .AsNoTracking()
                    .AnyAsync(x => x.CriteriaRowId == criteriaId || x.CriteriaColId == criteriaId)
                || await _context.AhpcriteriaWeights

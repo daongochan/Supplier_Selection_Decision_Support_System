@@ -81,6 +81,9 @@ public partial class EvaluationBatch
     public virtual ICollection<BatchRoundSnapshot> BatchRoundSnapshots { get; set; } = new List<BatchRoundSnapshot>();
 
     [InverseProperty("Batch")]
+    public virtual ICollection<ContractAwardDelivery> ContractAwardDeliveries { get; set; } = new List<ContractAwardDelivery>();
+
+    [InverseProperty("Batch")]
     public virtual ICollection<PostContractReview> PostContractReviews { get; set; } = new List<PostContractReview>();
 
     [InverseProperty("Batch")]

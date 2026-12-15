@@ -241,6 +241,30 @@ public class GroupAHPService
             }
         }
 
+        // No-op guard: saving the identical ordered (UserId, Weight) committee configuration preserves RowVersion and downstream results
+        var preExistingAssignments = await _context.AhpevaluatorAssignments
+            .AsNoTracking()
+            .Where(a => a.BatchId == batchId)
+            .OrderBy(a => a.UserId)
+            .Select(a => new { a.UserId, a.ExpertWeight })
+            .ToListAsync();
+
+        var normalizedSelected = selected
+            .OrderBy(m => m.UserId)
+            .Select(m => (m.UserId, Weight: Math.Round(m.ExpertWeight, 4, MidpointRounding.AwayFromZero)))
+            .ToList();
+
+        var isCommitteeUnchanged = preExistingAssignments.Count == normalizedSelected.Count &&
+            preExistingAssignments.Zip(normalizedSelected, (a, b) =>
+                a.UserId == b.UserId &&
+                Math.Round(a.ExpertWeight, 4, MidpointRounding.AwayFromZero) == b.Weight)
+            .All(eq => eq);
+
+        if (isCommitteeUnchanged)
+        {
+            return;
+        }
+
         var strategy = _context.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {
@@ -291,6 +315,8 @@ public class GroupAHPService
                         });
                     }
                 }
+
+                await InvalidateConsensusAndTopsisAsync(batchId);
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -419,6 +445,40 @@ public class GroupAHPService
 
         var now = DateTime.UtcNow;
         var newStatus = submitFinal ? StatusSubmitted : StatusDraft;
+        var wasSubmitted = string.Equals(assignment.Status, StatusSubmitted, StringComparison.OrdinalIgnoreCase);
+
+        // No-op detection for expert matrix save (identical cells and status)
+        var existingExpertComps = await _context.AhpevaluatorComparisons
+            .AsNoTracking()
+            .Where(c => c.BatchId == model.BatchId && c.UserId == expertUserId)
+            .ToListAsync();
+
+        if (string.Equals(assignment.Status, newStatus, StringComparison.OrdinalIgnoreCase) &&
+            existingExpertComps.Count == n * n)
+        {
+            var existingMap = existingExpertComps.ToDictionary(
+                c => (c.CriteriaRowId, c.CriteriaColId),
+                c => c.ComparisonValue);
+
+            var diagonalMatches = criteria.All(c =>
+                existingMap.TryGetValue((c.CriteriaId, c.CriteriaId), out var d) &&
+                Math.Abs(d - 1m) <= 0.0001m);
+
+            var pairsMatch = diagonalMatches && resolvedPairs.All(kvp =>
+                existingMap.TryGetValue((kvp.Key.RowId, kvp.Key.ColId), out var directExisting) &&
+                Math.Abs(directExisting - kvp.Value.Direct) <= 0.0001m &&
+                existingMap.TryGetValue((kvp.Key.ColId, kvp.Key.RowId), out var recipExisting) &&
+                Math.Abs(recipExisting - kvp.Value.Reciprocal) <= 0.0001m);
+
+            if (pairsMatch)
+            {
+                return new ExpertSaveResult
+                {
+                    Status = assignment.Status,
+                    Calculation = calc
+                };
+            }
+        }
 
         var strategy = _context.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
@@ -476,6 +536,12 @@ public class GroupAHPService
                 assignment.IsConsistent = calc.IsConsistent;
                 assignment.Status = newStatus;
                 assignment.SubmittedAt = submitFinal ? now : null;
+
+                // Any submission change or un-submission of a submitted ballot invalidates aggregated consensus and TOPSIS
+                if (submitFinal || wasSubmitted)
+                {
+                    await InvalidateConsensusAndTopsisAsync(model.BatchId);
+                }
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -569,6 +635,58 @@ public class GroupAHPService
         var n = criteria.Count;
         var now = DateTime.UtcNow;
 
+        var pairwiseToInsert = new List<AhppairwiseComparison>(n * n);
+        for (var i = 0; i < n; i++)
+        {
+            pairwiseToInsert.Add(new AhppairwiseComparison
+            {
+                BatchId = batchId,
+                CriteriaRowId = criteria[i].CriteriaId,
+                CriteriaColId = criteria[i].CriteriaId,
+                ComparisonValue = 1m,
+                EvaluatedBy = actorUserId,
+                EvaluatedAt = now
+            });
+
+            for (var j = i + 1; j < n; j++)
+            {
+                var upper = Math.Clamp(
+                    Math.Round(Convert.ToDecimal(groupCalc.ConsensusMatrix[i, j]), 4, MidpointRounding.AwayFromZero),
+                    0.1111m,
+                    9.0000m);
+                var lower = Math.Clamp(
+                    Math.Round(1m / upper, 4, MidpointRounding.AwayFromZero),
+                    0.1111m,
+                    9.0000m);
+
+                pairwiseToInsert.Add(new AhppairwiseComparison
+                {
+                    BatchId = batchId,
+                    CriteriaRowId = criteria[i].CriteriaId,
+                    CriteriaColId = criteria[j].CriteriaId,
+                    ComparisonValue = upper,
+                    EvaluatedBy = actorUserId,
+                    EvaluatedAt = now
+                });
+
+                pairwiseToInsert.Add(new AhppairwiseComparison
+                {
+                    BatchId = batchId,
+                    CriteriaRowId = criteria[j].CriteriaId,
+                    CriteriaColId = criteria[i].CriteriaId,
+                    ComparisonValue = lower,
+                    EvaluatedBy = actorUserId,
+                    EvaluatedAt = now
+                });
+            }
+        }
+
+        var (_, inputFingerprint) = DecisionLineageHelper.ComputeAhpInputFingerprint(
+            criteria,
+            pairwiseToInsert,
+            assignments,
+            allComparisons);
+
         var strategy = _context.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {
@@ -577,65 +695,9 @@ public class GroupAHPService
             {
                 await BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync(_context, batch, expectedRowVersion);
 
-                var oldComparisons = await _context.AhppairwiseComparisons.Where(x => x.BatchId == batchId).ToListAsync();
-                if (oldComparisons.Count > 0) _context.AhppairwiseComparisons.RemoveRange(oldComparisons);
+                await InvalidateConsensusAndTopsisAsync(batchId);
 
-                var oldResult = await _context.Ahpresults.FirstOrDefaultAsync(x => x.BatchId == batchId);
-                if (oldResult != null) _context.Ahpresults.Remove(oldResult);
-
-                var oldWeights = await _context.AhpcriteriaWeights.Where(x => x.BatchId == batchId).ToListAsync();
-                if (oldWeights.Count > 0) _context.AhpcriteriaWeights.RemoveRange(oldWeights);
-
-                var staleTopsisResults = await _context.TopsisResults.Where(x => x.BatchId == batchId).ToListAsync();
-                if (staleTopsisResults.Count > 0) _context.TopsisResults.RemoveRange(staleTopsisResults);
-
-                var staleTopsisIdeals = await _context.TopsisIdealSolutions.Where(x => x.BatchId == batchId).ToListAsync();
-                if (staleTopsisIdeals.Count > 0) _context.TopsisIdealSolutions.RemoveRange(staleTopsisIdeals);
-
-                for (var i = 0; i < n; i++)
-                {
-                    _context.AhppairwiseComparisons.Add(new AhppairwiseComparison
-                    {
-                        BatchId = batchId,
-                        CriteriaRowId = criteria[i].CriteriaId,
-                        CriteriaColId = criteria[i].CriteriaId,
-                        ComparisonValue = 1m,
-                        EvaluatedBy = actorUserId,
-                        EvaluatedAt = now
-                    });
-
-                    for (var j = i + 1; j < n; j++)
-                    {
-                        var upper = Math.Clamp(
-                            Math.Round(Convert.ToDecimal(groupCalc.ConsensusMatrix[i, j]), 4, MidpointRounding.AwayFromZero),
-                            0.1111m,
-                            9.0000m);
-                        var lower = Math.Clamp(
-                            Math.Round(1m / upper, 4, MidpointRounding.AwayFromZero),
-                            0.1111m,
-                            9.0000m);
-
-                        _context.AhppairwiseComparisons.Add(new AhppairwiseComparison
-                        {
-                            BatchId = batchId,
-                            CriteriaRowId = criteria[i].CriteriaId,
-                            CriteriaColId = criteria[j].CriteriaId,
-                            ComparisonValue = upper,
-                            EvaluatedBy = actorUserId,
-                            EvaluatedAt = now
-                        });
-
-                        _context.AhppairwiseComparisons.Add(new AhppairwiseComparison
-                        {
-                            BatchId = batchId,
-                            CriteriaRowId = criteria[j].CriteriaId,
-                            CriteriaColId = criteria[i].CriteriaId,
-                            ComparisonValue = lower,
-                            EvaluatedBy = actorUserId,
-                            EvaluatedAt = now
-                        });
-                    }
-                }
+                _context.AhppairwiseComparisons.AddRange(pairwiseToInsert);
 
                 _context.Ahpresults.Add(new Ahpresult
                 {
@@ -646,7 +708,9 @@ public class GroupAHPService
                     Crvalue = ToDecimal(ahpCalc.CRValue),
                     IsConsistent = ahpCalc.IsConsistent,
                     N = n,
-                    CalculatedAt = now
+                    CalculatedAt = now,
+                    AhpMode = DecisionLineageHelper.ModeGroup,
+                    InputFingerprint = inputFingerprint
                 });
 
                 for (var i = 0; i < n; i++)
@@ -1026,6 +1090,24 @@ public class GroupAHPService
             });
         }
         return list;
+    }
+
+    private async Task InvalidateConsensusAndTopsisAsync(int batchId)
+    {
+        var oldComparisons = await _context.AhppairwiseComparisons.Where(x => x.BatchId == batchId).ToListAsync();
+        if (oldComparisons.Count > 0) _context.AhppairwiseComparisons.RemoveRange(oldComparisons);
+
+        var oldResult = await _context.Ahpresults.FirstOrDefaultAsync(x => x.BatchId == batchId);
+        if (oldResult != null) _context.Ahpresults.Remove(oldResult);
+
+        var oldWeights = await _context.AhpcriteriaWeights.Where(x => x.BatchId == batchId).ToListAsync();
+        if (oldWeights.Count > 0) _context.AhpcriteriaWeights.RemoveRange(oldWeights);
+
+        var staleTopsisResults = await _context.TopsisResults.Where(x => x.BatchId == batchId).ToListAsync();
+        if (staleTopsisResults.Count > 0) _context.TopsisResults.RemoveRange(staleTopsisResults);
+
+        var staleTopsisIdeals = await _context.TopsisIdealSolutions.Where(x => x.BatchId == batchId).ToListAsync();
+        if (staleTopsisIdeals.Count > 0) _context.TopsisIdealSolutions.RemoveRange(staleTopsisIdeals);
     }
 
     private static void EnsureBatchIsEvaluating(string? status)

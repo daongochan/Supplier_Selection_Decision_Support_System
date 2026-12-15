@@ -28,7 +28,7 @@ To protect operational integrity and prevent data loss, the demo dataset is stri
 > [!IMPORTANT]
 > - **Target Database:** `SupplierSelectionDSS_Demo` exclusively.
 > - **Operational Safeguard:** The Demo Seeder and verification scripts enforce hard programmatic guards that immediately abort execution if the target connection string contains `SupplierSelectionDSS` (operational), `SupplierSelectionDSS_Perf` (performance benchmark), or system databases (`master`, `model`, `msdb`, `tempdb`).
-> - **Database Schema:** 100% equivalent to the production schema (`database/01_schema.sql` / `Run_Production.sql`), including all 18 base tables, 2 views, 7 business triggers, and 21 custom indexes.
+> - **Database Schema:** 100% equivalent to the production schema (`database/01_schema.sql` / `Run_Production.sql`), including all 26 base tables, 2 views, 12 business triggers, and 27 custom indexes (`IX_%`).
 > - **Algorithm Integrity:** Seeded data is processed through the genuine EF Core application services (`AHPCalculationService`, `TOPSISCalculationService`, `DecisionResultService`, `ReportService`), verifying domain invariants and database triggers.
 
 ---
@@ -90,10 +90,10 @@ To launch the web application connected to `SupplierSelectionDSS_Demo`, update t
 Then start the application:
 
 ```powershell
-dotnet run --project SupplierSelectionDSS.csproj
+dotnet run --project SupplierSelectionDSS.csproj --launch-profile https
 ```
 
-The application will be available at `http://localhost:5000` (or `https://localhost:5001`).
+The application will be available at `https://localhost:7146` (or `http://localhost:5218`).
 
 ---
 

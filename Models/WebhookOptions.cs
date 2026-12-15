@@ -11,4 +11,10 @@ public class WebhookOptions
     public string? SigningSecret { get; set; }
 
     public int TimeoutSeconds { get; set; } = 8;
+
+    public int MaxAttempts { get; set; } = 5;
+
+    public int PollIntervalSeconds { get; set; } = 5;
+
+    public int BaseRetryDelaySeconds { get; set; } = 5;
 }

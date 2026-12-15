@@ -163,6 +163,7 @@
         <label for="supplierRiskMeter" class="sr-only">Composite supplier risk index</label>
         <progress id="supplierRiskMeter" class="scorecard-risk-meter @riskBadgeClass" max="100" value="@Model.RiskScore"></progress>
     </div>
+    <p class="table-muted" data-testid="risk-methodology-disclaimer">@Model.MethodologyDisclaimer</p>
 
     <div class="scorecard-risk-metrics">
         <div class="scorecard-risk-metric">
@@ -504,7 +505,13 @@
         @if (Model.PostContractReviewCount > 0 && Model.AveragePostContractKpi.HasValue)
         {
             <span class="kpi-meta-pill @(Model.AveragePostContractKpi.Value >= 85m ? "pill-green" : "pill-amber")">
-                Avg KPI: @Model.AveragePostContractKpi.Value.ToString("0.00") / 100 (@Model.PostContractReviewCount review(s))
+                Verified Avg KPI: @Model.AveragePostContractKpi.Value.ToString("0.00") / 100 (@Model.PostContractReviewCount verified review(s))
+            </span>
+        }
+        @if (Model.UnverifiedPostContractReviewCount > 0)
+        {
+            <span class="kpi-meta-pill pill-amber" title="Legacy rows missing contract delivery link are excluded from risk calculation">
+                @Model.UnverifiedPostContractReviewCount unverified legacy row(s) (excluded from risk)
             </span>
         }
     </div>
@@ -529,7 +536,8 @@
                     </caption>
                     <thead>
                         <tr>
-                            <th scope="col">Batch</th>
+                            <th scope="col">Batch &amp; Contract</th>
+                            <th scope="col">Period / Status</th>
                             <th scope="col">OTD</th>
                             <th scope="col">Quality</th>
                             <th scope="col">Price</th>
@@ -543,9 +551,14 @@
                         @foreach (var rev in Model.PostContractReviews)
                         {
                             <tr>
-                                <th scope="row" data-label="Batch">
+                                <th scope="row" data-label="Batch &amp; Contract">
                                     <span class="supplier-code-badge">@rev.BatchCode</span>
+                                    <div class="table-muted">@(string.IsNullOrWhiteSpace(rev.ContractReference) ? "Legacy" : rev.ContractReference)</div>
                                 </th>
+                                <td data-label="Period / Status">
+                                    <div>@(string.IsNullOrWhiteSpace(rev.ReviewPeriod) ? "—" : rev.ReviewPeriod)</div>
+                                    <small class="table-muted">@rev.VerificationBadge</small>
+                                </td>
                                 <td data-label="OTD">@rev.OnTimeDeliveryRate.ToString("0.0")%</td>
                                 <td data-label="Quality">@rev.QualityAcceptanceRate.ToString("0.0")%</td>
                                 <td data-label="Price">@rev.PriceComplianceRate.ToString("0.0")%</td>

@@ -17,6 +17,8 @@ public class ReportIndexViewModel
 
     public bool CanGenerate { get; set; }
 
+    public bool NeedsReconciliation { get; set; }
+
     public string? GenerationMessage { get; set; }
 
     public List<ReportHistoryItemViewModel>

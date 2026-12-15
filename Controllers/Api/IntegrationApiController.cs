@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using SupplierSelectionDSS.Constants;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Services;
 
@@ -17,38 +18,60 @@ public class IntegrationApiController : ControllerBase
     private readonly DecisionResultService _decisionService;
     private readonly SupplierService _supplierService;
     private readonly IConfiguration _configuration;
+    private readonly SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe? _readinessProbe;
 
     public IntegrationApiController(
         ApplicationDbContext context,
         DecisionResultService decisionService,
         SupplierService supplierService,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe? readinessProbe = null)
     {
         _context = context;
         _decisionService = decisionService;
         _supplierService = supplierService;
         _configuration = configuration;
+        _readinessProbe = readinessProbe;
     }
 
     [HttpGet("health")]
     [AllowAnonymous]
-    public IActionResult Health()
+    public async Task<IActionResult> Health(CancellationToken cancellationToken)
     {
-        return Ok(new
+        if (_readinessProbe == null)
         {
-            status = "Healthy",
+            return Ok(new
+            {
+                status = "Healthy",
+                version = "1.9.0",
+                timestampUtc = DateTime.UtcNow
+            });
+        }
+
+        var readiness = await _readinessProbe.CheckReadinessAsync(cancellationToken);
+        var payload = new
+        {
+            status = readiness.Status,
             version = "1.9.0",
+            database = readiness.IsReady ? "Ready" : "Unavailable",
+            reason = readiness.Reason,
+            subsystems = readiness.Subsystems,
             timestampUtc = DateTime.UtcNow
-        });
+        };
+
+        return readiness.IsReady
+            ? Ok(payload)
+            : StatusCode(StatusCodes.Status503ServiceUnavailable, payload);
     }
 
     [HttpGet("batches")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetBatches()
+    public async Task<IActionResult> GetBatches(CancellationToken cancellationToken)
     {
-        if (!IsAuthorizedRequest())
+        var auth = await AuthorizeRequestAsync(IntegrationApiScopes.BatchesRead, cancellationToken);
+        if (!auth.IsAuthorized)
         {
-            return Unauthorized(new { error = "Authentication or valid X-Api-Key header is required." });
+            return StatusCode(auth.FailureStatusCode, new { error = auth.ErrorMessage });
         }
 
         var batches = await _context.EvaluationBatches
@@ -69,18 +92,19 @@ public class IntegrationApiController : ControllerBase
                 b.CreatedAt,
                 b.CompletedAt
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Ok(batches);
     }
 
     [HttpGet("batches/{batchId:int}/summary")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetBatchSummary(int batchId)
+    public async Task<IActionResult> GetBatchSummary(int batchId, CancellationToken cancellationToken)
     {
-        if (!IsAuthorizedRequest())
+        var auth = await AuthorizeRequestAsync(IntegrationApiScopes.DecisionsRead, cancellationToken);
+        if (!auth.IsAuthorized)
         {
-            return Unauthorized(new { error = "Authentication or valid X-Api-Key header is required." });
+            return StatusCode(auth.FailureStatusCode, new { error = auth.ErrorMessage });
         }
 
         if (batchId <= 0)
@@ -103,6 +127,10 @@ public class IntegrationApiController : ControllerBase
             result.CurrentRoundNumber,
             result.IsFrozenFromSnapshot,
             result.SnapshotMethodVersion,
+            result.IsStaleOrIncomplete,
+            result.StaleReason,
+            result.NeedsReconciliation,
+            result.ReconciliationNotice,
             result.HasApproval,
             result.ApprovalStatus,
             result.SelectedSupplierId,
@@ -124,11 +152,12 @@ public class IntegrationApiController : ControllerBase
 
     [HttpGet("suppliers/{supplierId:int}/scorecard")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetSupplierScorecard(int supplierId)
+    public async Task<IActionResult> GetSupplierScorecard(int supplierId, CancellationToken cancellationToken)
     {
-        if (!IsAuthorizedRequest())
+        var auth = await AuthorizeRequestAsync(IntegrationApiScopes.SuppliersScorecard, cancellationToken);
+        if (!auth.IsAuthorized)
         {
-            return Unauthorized(new { error = "Authentication or valid X-Api-Key header is required." });
+            return StatusCode(auth.FailureStatusCode, new { error = auth.ErrorMessage });
         }
 
         if (supplierId <= 0)
@@ -158,6 +187,8 @@ public class IntegrationApiController : ControllerBase
             scorecard.TrendDirection,
             scorecard.RiskScore,
             scorecard.RiskBand,
+            scorecard.IsReferenceIndicatorOnly,
+            scorecard.MethodologyDisclaimer,
             scorecard.OlsTrendSlope,
             scorecard.PredictedNextCloseness,
             scorecard.ClosenessStdDev,
@@ -166,34 +197,83 @@ public class IntegrationApiController : ControllerBase
         });
     }
 
-    private bool IsAuthorizedRequest()
+    private sealed record ApiAuthorizationResult(bool IsAuthorized, int FailureStatusCode, string? ErrorMessage)
+    {
+        public static ApiAuthorizationResult Allow() => new(true, StatusCodes.Status200OK, null);
+        public static ApiAuthorizationResult Unauthorized(string message) => new(false, StatusCodes.Status401Unauthorized, message);
+        public static ApiAuthorizationResult Forbidden(string message) => new(false, StatusCodes.Status403Forbidden, message);
+    }
+
+    private async Task<ApiAuthorizationResult> AuthorizeRequestAsync(string requiredScope, CancellationToken cancellationToken)
     {
         if (User.Identity?.IsAuthenticated == true)
         {
-            return true;
+            return ApiAuthorizationResult.Allow();
         }
 
+        if (!Request.Headers.TryGetValue("X-Api-Key", out var providedValues))
+        {
+            return ApiAuthorizationResult.Unauthorized("Authentication or valid X-Api-Key header is required.");
+        }
+
+        var provided = providedValues.FirstOrDefault()?.Trim();
+        if (string.IsNullOrEmpty(provided))
+        {
+            return ApiAuthorizationResult.Unauthorized("Authentication or valid X-Api-Key header is required.");
+        }
+
+        var providedHash = IntegrationApiScopes.ComputeApiKeyHashHex(provided);
+        var providedHashBytes = Encoding.UTF8.GetBytes(providedHash);
+
+        var clients = await _context.IntegrationApiClients.ToListAsync(cancellationToken);
+        foreach (var client in clients)
+        {
+            if (string.IsNullOrWhiteSpace(client.ApiKeyHash))
+            {
+                continue;
+            }
+
+            var storedHashBytes = Encoding.UTF8.GetBytes(client.ApiKeyHash.Trim().ToLowerInvariant());
+            if (storedHashBytes.Length != providedHashBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(storedHashBytes, providedHashBytes))
+            {
+                continue;
+            }
+
+            if (!string.Equals(client.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase) ||
+                client.RevokedAtUtc.HasValue)
+            {
+                return ApiAuthorizationResult.Unauthorized("API client key has been revoked or deactivated.");
+            }
+
+            if (!IntegrationApiScopes.HasRequiredScope(client.AllowedScopes, requiredScope))
+            {
+                return ApiAuthorizationResult.Forbidden($"API client lacks required scope '{requiredScope}'.");
+            }
+
+            client.LastUsedAtUtc = DateTime.UtcNow;
+            await _context.SaveChangesAsync(cancellationToken);
+            return ApiAuthorizationResult.Allow();
+        }
+
+        // Legacy fallback when explicitly configured in environment/configuration
         var configuredKey = _configuration["IntegrationApi:ApiKey"]?.Trim();
         if (string.IsNullOrEmpty(configuredKey))
         {
             configuredKey = Environment.GetEnvironmentVariable("DSS_INTEGRATION_API_KEY")?.Trim();
         }
 
-        if (string.IsNullOrEmpty(configuredKey) ||
-            !Request.Headers.TryGetValue("X-Api-Key", out var providedValues))
+        if (!string.IsNullOrEmpty(configuredKey))
         {
-            return false;
+            var expectedBytes = Encoding.UTF8.GetBytes(configuredKey);
+            var actualBytes = Encoding.UTF8.GetBytes(provided);
+            if (expectedBytes.Length == actualBytes.Length &&
+                CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
+            {
+                return ApiAuthorizationResult.Allow();
+            }
         }
 
-        var provided = providedValues.FirstOrDefault()?.Trim();
-        if (string.IsNullOrEmpty(provided))
-        {
-            return false;
-        }
-
-        var expectedBytes = Encoding.UTF8.GetBytes(configuredKey);
-        var actualBytes = Encoding.UTF8.GetBytes(provided);
-        return expectedBytes.Length == actualBytes.Length &&
-               CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
+        return ApiAuthorizationResult.Unauthorized("Authentication or valid X-Api-Key header is required.");
     }
 }

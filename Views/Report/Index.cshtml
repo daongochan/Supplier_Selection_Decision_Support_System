@@ -64,6 +64,15 @@
                 The evaluation batch has reached Approved status. You can generate and download official PDF or Excel reports based on the finalized decision package.
             </p>
         }
+        else if (Model.NeedsReconciliation)
+        {
+            <h2>
+                Report generation blocked — reconciliation required
+            </h2>
+            <p class="text-danger">
+                @(Model.GenerationMessage ?? "This Completed batch lacks a valid final approval record or readable immutable FinalApproval snapshot. Official reports cannot fall back to live mutable tables.")
+            </p>
+        }
         else
         {
             <h2>
@@ -80,6 +89,12 @@
         {
             <span class="report-status-pill pill-ready">
                 <i class="bi bi-check-circle-fill"></i> Ready for export
+            </span>
+        }
+        else if (Model.NeedsReconciliation)
+        {
+            <span class="report-status-pill pill-locked" style="background: #fee2e2; color: #991b1b;">
+                <i class="bi bi-shield-exclamation"></i> Reconciliation required
             </span>
         }
         else

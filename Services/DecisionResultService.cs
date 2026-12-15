@@ -18,6 +18,7 @@ public class DecisionResultService
     private readonly OrderAllocationService _orderAllocationService;
     private readonly PostContractReviewService? _postContractReviewService;
     private readonly IWebhookDispatcher? _webhookDispatcher;
+    private readonly IWebhookOutboxService? _webhookOutbox;
     private readonly ILogger<DecisionResultService> _logger;
 
     private static readonly System.Text.Json.JsonSerializerOptions SnapshotJsonOptions = new()
@@ -33,7 +34,8 @@ public class DecisionResultService
         McdmCrossValidationService? crossValidationService = null,
         OrderAllocationService? orderAllocationService = null,
         PostContractReviewService? postContractReviewService = null,
-        IWebhookDispatcher? webhookDispatcher = null)
+        IWebhookDispatcher? webhookDispatcher = null,
+        IWebhookOutboxService? webhookOutbox = null)
     {
         _context = context;
         _topsisService = topsisService;
@@ -42,6 +44,7 @@ public class DecisionResultService
         _orderAllocationService = orderAllocationService ?? new OrderAllocationService();
         _postContractReviewService = postContractReviewService;
         _webhookDispatcher = webhookDispatcher;
+        _webhookOutbox = webhookOutbox;
     }
 
 
@@ -57,6 +60,19 @@ public class DecisionResultService
         var batch =
             await _context.EvaluationBatches
                 .AsNoTracking()
+                .AsSplitQuery()
+                .Include(x => x.Suppliers)
+                .Include(x => x.Criteria)
+                .Include(x => x.EvaluationScores)
+                .Include(x => x.AhppairwiseComparisons)
+                .Include(x => x.AhpevaluatorAssignments)
+                .Include(x => x.AhpevaluatorComparisons)
+                .Include(x => x.Ahpresult)
+                .Include(x => x.AhpcriteriaWeights)
+                .Include(x => x.TopsisResults)
+                .Include(x => x.TopsisIdealSolutions)
+                .Include(x => x.Approvals)
+                .Include(x => x.BatchRoundSnapshots)
                 .FirstOrDefaultAsync(
                     x =>
                         x.BatchId ==
@@ -88,6 +104,31 @@ public class DecisionResultService
             };
 
         // =====================================================
+        // APPROVALS LOOKUP (NEEDED BEFORE SNAPSHOT VALIDATION)
+        // =====================================================
+        var allApprovalsQuery = _context.Approvals
+            .AsNoTracking()
+            .Where(x => x.BatchId == batchId);
+
+        if (_context.Database.IsRelational())
+        {
+            allApprovalsQuery = allApprovalsQuery
+                .Include(x => x.ApprovedByNavigation)
+                .Include(x => x.SelectedSupplier);
+        }
+
+        var allApprovals = await allApprovalsQuery
+            .OrderBy(x => x.ApprovalDate)
+            .ThenBy(x => x.ApprovalId)
+            .ToListAsync();
+
+        var finalApproval = allApprovals
+            .Where(a => a.IsFinal && string.Equals(a.Status, ApprovalStatus.Approved, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(a => a.ApprovalDate)
+            .ThenByDescending(a => a.ApprovalId)
+            .FirstOrDefault();
+
+        // =====================================================
         // SNAPSHOTS & ROUND HISTORY
         // =====================================================
         var rawSnapshots = await _context.BatchRoundSnapshots
@@ -99,11 +140,13 @@ public class DecisionResultService
             .ToListAsync();
 
         BatchSnapshotPayload? finalSnapshotPayload = null;
+        var hasCorruptFinalSnapshot = false;
         var reevalCount = 0;
 
         foreach (var snap in rawSnapshots)
         {
             BatchSnapshotPayload? parsed = null;
+            var isFinalSnap = string.Equals(snap.SnapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase);
             try
             {
                 parsed = System.Text.Json.JsonSerializer.Deserialize<BatchSnapshotPayload>(
@@ -112,7 +155,11 @@ public class DecisionResultService
             }
             catch
             {
-                // Ignore malformed legacy JSON
+                if (isFinalSnap)
+                {
+                    hasCorruptFinalSnapshot = true;
+                    finalSnapshotPayload = null;
+                }
             }
 
             if (string.Equals(snap.SnapshotType, "Reevaluation", StringComparison.OrdinalIgnoreCase))
@@ -126,9 +173,10 @@ public class DecisionResultService
                     ? reevalCount
                     : reevalCount + 1);
 
-            if (string.Equals(snap.SnapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase) && parsed != null)
+            if (isFinalSnap && parsed != null)
             {
                 finalSnapshotPayload = parsed;
+                hasCorruptFinalSnapshot = false;
             }
 
             var rankingList = parsed?.TopsisResults?
@@ -176,39 +224,54 @@ public class DecisionResultService
             : reevalCount + 1;
 
         // =====================================================
-        // TOPSIS RANKING (USE FROZEN SNAPSHOT IF COMPLETED)
+        // TOPSIS RANKING (USE FROZEN SNAPSHOT IF COMPLETED, CHECK LINEAGE IF EVALUATING)
         // =====================================================
 
         TOPSISViewModel? liveTopsisWs = null;
+        var isCompletedBatch = string.Equals(batch.Status, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase);
+        BatchWorkflowReadiness? currentReadiness = isCompletedBatch
+            ? null
+            : BatchWorkflowReadinessService.ComputeFromBatchEntity(batch);
 
-        if (string.Equals(batch.Status, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase)
-            && finalSnapshotPayload != null
-            && finalSnapshotPayload.TopsisResults.Count > 0
-            && finalSnapshotPayload.TopsisResults.All(r => !string.IsNullOrWhiteSpace(r.SupplierCode)))
+        if (isCompletedBatch)
         {
-            model.IsFrozenFromSnapshot = true;
-            model.SnapshotMethodVersion = finalSnapshotPayload.MethodVersion;
-            model.BatchCode = string.IsNullOrWhiteSpace(finalSnapshotPayload.BatchCode) ? batch.BatchCode : finalSnapshotPayload.BatchCode;
-            model.BatchName = string.IsNullOrWhiteSpace(finalSnapshotPayload.BatchName) ? batch.BatchName : finalSnapshotPayload.BatchName;
-
-            foreach (var r in finalSnapshotPayload.TopsisResults.OrderBy(x => x.RankNo))
+            if (finalApproval != null &&
+                !hasCorruptFinalSnapshot &&
+                BatchWorkflowReadinessService.IsSnapshotPayloadComplete(finalSnapshotPayload, finalApproval))
             {
-                model.Ranking.Add(new DecisionRankingViewModel
-                {
-                    SupplierId = r.SupplierId,
-                    SupplierCode = r.SupplierCode ?? string.Empty,
-                    SupplierName = r.SupplierName ?? string.Empty,
-                    DistanceToPIS = r.DistanceToPis,
-                    DistanceToNIS = r.DistanceToNis,
-                    ClosenessCoefficient = r.ClosenessCoefficient,
-                    RankNo = r.RankNo
-                });
-            }
+                model.IsFrozenFromSnapshot = true;
+                model.SnapshotMethodVersion = finalSnapshotPayload!.MethodVersion;
+                model.BatchCode = string.IsNullOrWhiteSpace(finalSnapshotPayload.BatchCode) ? batch.BatchCode : finalSnapshotPayload.BatchCode;
+                model.BatchName = string.IsNullOrWhiteSpace(finalSnapshotPayload.BatchName) ? batch.BatchName : finalSnapshotPayload.BatchName;
 
-            model.SensitivityAnalysis = finalSnapshotPayload.SensitivityAnalysis;
-            model.WhatIfData = BuildWhatIfFromSnapshot(finalSnapshotPayload);
+                foreach (var r in finalSnapshotPayload.TopsisResults.OrderBy(x => x.RankNo))
+                {
+                    model.Ranking.Add(new DecisionRankingViewModel
+                    {
+                        SupplierId = r.SupplierId,
+                        SupplierCode = r.SupplierCode ?? string.Empty,
+                        SupplierName = r.SupplierName ?? string.Empty,
+                        DistanceToPIS = r.DistanceToPis,
+                        DistanceToNIS = r.DistanceToNis,
+                        ClosenessCoefficient = r.ClosenessCoefficient,
+                        RankNo = r.RankNo
+                    });
+                }
+
+                model.SensitivityAnalysis = finalSnapshotPayload.SensitivityAnalysis;
+                model.WhatIfData = BuildWhatIfFromSnapshot(finalSnapshotPayload);
+            }
+            else
+            {
+                // Completed batches MUST NOT fall back to live tables when final approval or snapshot is missing/corrupt.
+                model.IsFrozenFromSnapshot = false;
+                model.NeedsReconciliation = true;
+                model.ReconciliationNotice = hasCorruptFinalSnapshot
+                    ? "Completed batch decision snapshot JSON is unreadable or corrupted. Live tables will not be substituted; audit reconciliation is required."
+                    : "Completed batch lacks a valid final approval or complete immutable FinalApproval snapshot. Audit reconciliation is required before reporting.";
+            }
         }
-        else
+        else if (currentReadiness != null && currentReadiness.IsTopsisComplete)
         {
             liveTopsisWs = await _topsisService.GetWorkspaceAsync(batchId);
             if (liveTopsisWs != null && liveTopsisWs.Ranking.Count > 0)
@@ -231,6 +294,15 @@ public class DecisionResultService
                 model.WhatIfData = BuildWhatIfFromWorkspace(liveTopsisWs);
             }
         }
+        else if (currentReadiness != null && !string.Equals(batch.Status, BatchStatus.Cancelled, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(currentReadiness.StaleReason) || currentReadiness.TopsisResultCount > 0)
+            {
+                model.IsStaleOrIncomplete = true;
+                model.StaleReason = currentReadiness.StaleReason
+                    ?? "TOPSIS ranking is out of date with current evaluation inputs or criteria weights. Recalculate AHP and TOPSIS before approval.";
+            }
+        }
 
         if (model.WhatIfData != null)
         {
@@ -241,22 +313,6 @@ public class DecisionResultService
         // =====================================================
         // ALL APPROVALS & IMMUTABLE DECISION HISTORY
         // =====================================================
-
-        var allApprovalsQuery = _context.Approvals
-            .AsNoTracking()
-            .Where(x => x.BatchId == batchId);
-
-        if (_context.Database.IsRelational())
-        {
-            allApprovalsQuery = allApprovalsQuery
-                .Include(x => x.ApprovedByNavigation)
-                .Include(x => x.SelectedSupplier);
-        }
-
-        var allApprovals = await allApprovalsQuery
-            .OrderBy(x => x.ApprovalDate)
-            .ThenBy(x => x.ApprovalId)
-            .ToListAsync();
 
         var latestTopsisCalculatedAt =
             await _context.TopsisResults
@@ -300,7 +356,8 @@ public class DecisionResultService
             {
                 if (string.Equals(app.Status, ApprovalStatus.PendingReevaluation, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (latestTopsisCalculatedAt.HasValue && latestTopsisCalculatedAt.Value > app.ApprovalDate)
+                    if ((currentReadiness?.IsTopsisComplete ?? false) ||
+                        (latestTopsisCalculatedAt.HasValue && latestTopsisCalculatedAt.Value > app.ApprovalDate))
                     {
                         isSuperseded = true;
                     }
@@ -308,7 +365,8 @@ public class DecisionResultService
                 else if (string.Equals(app.Status, ApprovalStatus.Rejected, StringComparison.OrdinalIgnoreCase))
                 {
                     var mutatedSinceReject =
-                        (latestTopsisCalculatedAt.HasValue && latestTopsisCalculatedAt.Value > app.ApprovalDate)
+                        (currentReadiness != null && !currentReadiness.IsTopsisComplete)
+                        || (latestTopsisCalculatedAt.HasValue && latestTopsisCalculatedAt.Value > app.ApprovalDate)
                         || (latestScoreEvaluatedAt.HasValue && latestScoreEvaluatedAt.Value > app.ApprovalDate)
                         || (latestAhpCalculatedAt.HasValue && latestAhpCalculatedAt.Value > app.ApprovalDate);
                     if (mutatedSinceReject)
@@ -423,6 +481,7 @@ public class DecisionResultService
         var postReviewSvc = _postContractReviewService ?? new PostContractReviewService(_context);
         var postContractList = await postReviewSvc.GetReviewsForBatchAsync(batchId);
         model.PostContractSchemaAvailable = postContractList.SchemaAvailable;
+        model.ConfirmedDeliveries = await postReviewSvc.GetConfirmedDeliveriesForBatchAsync(batchId);
         model.PostContractReviews = postContractList.Items;
 
         return model;
@@ -583,7 +642,7 @@ public class DecisionResultService
             true,
             expectedRowVersion);
 
-        if (_webhookDispatcher != null)
+        if (_webhookOutbox == null && _webhookDispatcher != null)
         {
             await _webhookDispatcher.DispatchAsync(
                 "decision.approved",
@@ -619,7 +678,7 @@ public class DecisionResultService
             false,
             expectedRowVersion);
 
-        if (_webhookDispatcher != null)
+        if (_webhookOutbox == null && _webhookDispatcher != null)
         {
             await _webhookDispatcher.DispatchAsync(
                 "decision.rejected",
@@ -657,8 +716,17 @@ public class DecisionResultService
             {
                 var batch =
                     await _context.EvaluationBatches
+                        .AsSplitQuery()
                         .Include(x => x.Suppliers)
                         .Include(x => x.Criteria)
+                        .Include(x => x.EvaluationScores)
+                        .Include(x => x.AhppairwiseComparisons)
+                        .Include(x => x.AhpevaluatorAssignments)
+                        .Include(x => x.AhpevaluatorComparisons)
+                        .Include(x => x.Ahpresult)
+                        .Include(x => x.AhpcriteriaWeights)
+                        .Include(x => x.TopsisResults)
+                        .Include(x => x.TopsisIdealSolutions)
                         .FirstOrDefaultAsync(
                             x =>
                                 x.BatchId ==
@@ -688,6 +756,26 @@ public class DecisionResultService
                         "Batch chưa ở trạng thái Evaluating.");
                 }
 
+                // Always validate RowVersion first before role/business checks
+                BatchConcurrencyHelper.VerifyExpectedRowVersion(batch, expectedRowVersion);
+
+                var actorUser = await _context.Users
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.UserId == approvedBy);
+
+                if (actorUser == null || !string.Equals(actorUser.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BusinessRuleException("Người thực hiện yêu cầu đánh giá lại không tồn tại hoặc không còn hoạt động.");
+                }
+
+                if (!string.Equals(actorUser.Role, UserRole.Administrator, StringComparison.Ordinal) &&
+                    !string.Equals(actorUser.Role, UserRole.Manager, StringComparison.Ordinal))
+                {
+                    throw new BusinessRuleException("Chỉ Administrator hoặc Manager mới có quyền yêu cầu đánh giá lại.");
+                }
+
+                var nowUtc = DateTime.UtcNow;
+
                 await BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync(
                     _context,
                     batch,
@@ -695,54 +783,55 @@ public class DecisionResultService
                     newStatus: BatchStatus.Evaluating,
                     clearCompletedAt: true);
 
-                var topsisResults =
-                    await _context.TopsisResults
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
+                var evaluationScores = batch.EvaluationScores.ToList();
+                var ahpComparisons = batch.AhppairwiseComparisons.ToList();
+                var ahpResult = batch.Ahpresult;
+                var ahpWeights = batch.AhpcriteriaWeights.ToList();
+                var idealSolutions = batch.TopsisIdealSolutions.ToList();
+                var topsisResults = batch.TopsisResults.ToList();
+                var groupAssignments = batch.AhpevaluatorAssignments.ToList();
+                var groupComparisons = batch.AhpevaluatorComparisons.ToList();
+                var lineage = DecisionLineageHelper.EvaluateBatch(batch);
 
-                var idealSolutions =
-                    await _context.TopsisIdealSolutions
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
+                var approval =
+                    new Approval
+                    {
+                        BatchId = batchId,
+                        SelectedSupplierId = null,
+                        ApprovedBy = approvedBy,
+                        ApprovalDate = nowUtc,
+                        Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
+                        Status = ApprovalStatus.PendingReevaluation,
+                        IsFinal = false
+                    };
 
-                var ahpResult =
-                    await _context.Ahpresults
-                        .FirstOrDefaultAsync(x => x.BatchId == batchId);
-
-                var ahpWeights =
-                    await _context.AhpcriteriaWeights
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                var ahpComparisons =
-                    await _context.AhppairwiseComparisons
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                var evaluationScores =
-                    await _context.EvaluationScores
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
+                _context.Approvals.Add(approval);
+                await _context.SaveChangesAsync();
 
                 var snapshotPayload = await BuildCompleteSnapshotPayloadAsync(
                     batch,
                     "Reevaluation",
+                    approvalId: approval.ApprovalId,
                     selectedSupplierId: null,
-                    actorUserId: approvedBy,
+                    actorUser: actorUser,
+                    decidedAtUtc: nowUtc,
                     notes: notes,
+                    lineage: lineage,
                     evaluationScores: evaluationScores,
                     ahpComparisons: ahpComparisons,
                     ahpResult: ahpResult,
                     ahpWeights: ahpWeights,
                     idealSolutions: idealSolutions,
-                    topsisResults: topsisResults);
+                    topsisResults: topsisResults,
+                    committeeAssignments: groupAssignments,
+                    evaluatorComparisons: groupComparisons);
 
                 _context.BatchRoundSnapshots.Add(new BatchRoundSnapshot
                 {
                     BatchId = batchId,
                     SnapshotType = "Reevaluation",
                     SnapshotData = System.Text.Json.JsonSerializer.Serialize(snapshotPayload, SnapshotJsonOptions),
-                    CreatedAt = DateTime.UtcNow,
+                    CreatedAt = nowUtc,
                     CreatedBy = approvedBy
                 });
 
@@ -779,17 +868,11 @@ public class DecisionResultService
                 // Reset committee evaluator progress for the new evaluation round (schema-safe for unpatched SQL DBs)
                 try
                 {
-                    var groupComparisons = await _context.AhpevaluatorComparisons
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
                     if (groupComparisons.Any())
                     {
                         _context.AhpevaluatorComparisons.RemoveRange(groupComparisons);
                     }
 
-                    var groupAssignments = await _context.AhpevaluatorAssignments
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
                     foreach (var assign in groupAssignments)
                     {
                         assign.Status = GroupAHPService.StatusAssigned;
@@ -803,19 +886,37 @@ public class DecisionResultService
                     // Legacy DB without Phase 2 Group AHP tables
                 }
 
-                var approval =
-                    new Approval
-                    {
-                        BatchId = batchId,
-                        SelectedSupplierId = null,
-                        ApprovedBy = approvedBy,
-                        ApprovalDate = DateTime.UtcNow,
-                        Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
-                        Status = ApprovalStatus.PendingReevaluation,
-                        IsFinal = false
-                    };
+                var reevalAuditJson = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    approval.ApprovalId,
+                    BatchId = batchId,
+                    Status = ApprovalStatus.PendingReevaluation,
+                    IsFinal = false,
+                    Notes = approval.Notes,
+                    ApprovedBy = approvedBy,
+                    ActorUsername = actorUser.Username,
+                    DecidedAtUtc = nowUtc
+                }, SnapshotJsonOptions);
 
-                _context.Approvals.Add(approval);
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserId = approvedBy,
+                    ActionType = AuditActions.Reevaluate,
+                    TargetTable = "Approvals",
+                    TargetId = approval.ApprovalId,
+                    NewValue = reevalAuditJson,
+                    ActionTime = nowUtc,
+                    Description = $"Request re-evaluation for Batch #{batchId}. Previous Evaluation, AHP, and TOPSIS data archived and cleared."
+                });
+
+                if (_webhookOutbox != null)
+                {
+                    await _webhookOutbox.StageInCurrentTransactionAsync(
+                        "decision.reevaluation_requested",
+                        $"batch:{batchId}:approval:{approval.ApprovalId}",
+                        new { batchId, approvedBy, approvalId = approval.ApprovalId, requestedAtUtc = nowUtc },
+                        nowUtc);
+                }
 
                 await _context.SaveChangesAsync();
 
@@ -840,7 +941,7 @@ public class DecisionResultService
             }
         });
 
-        if (_webhookDispatcher != null)
+        if (_webhookOutbox == null && _webhookDispatcher != null)
         {
             await _webhookDispatcher.DispatchAsync(
                 "decision.reevaluation_requested",
@@ -874,8 +975,17 @@ public class DecisionResultService
             {
                 var batch =
                     await _context.EvaluationBatches
+                        .AsSplitQuery()
                         .Include(x => x.Suppliers)
                         .Include(x => x.Criteria)
+                        .Include(x => x.EvaluationScores)
+                        .Include(x => x.AhppairwiseComparisons)
+                        .Include(x => x.AhpevaluatorAssignments)
+                        .Include(x => x.AhpevaluatorComparisons)
+                        .Include(x => x.Ahpresult)
+                        .Include(x => x.AhpcriteriaWeights)
+                        .Include(x => x.TopsisResults)
+                        .Include(x => x.TopsisIdealSolutions)
                         .FirstOrDefaultAsync(x => x.BatchId == batchId);
 
                 if (batch == null)
@@ -911,16 +1021,46 @@ public class DecisionResultService
                         "Trạng thái Approval không hợp lệ.");
                 }
 
+                // Enforce optimistic concurrency token check before business/lineage checks
+                BatchConcurrencyHelper.VerifyExpectedRowVersion(batch, expectedRowVersion);
+
+                var actorUser = await _context.Users
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.UserId == approvedBy);
+
+                if (actorUser == null || !string.Equals(actorUser.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new BusinessRuleException("Người phê duyệt không tồn tại hoặc tài khoản đang bị khóa.");
+                }
+
+                if (!string.Equals(actorUser.Role, UserRole.Administrator, StringComparison.Ordinal) &&
+                    !string.Equals(actorUser.Role, UserRole.Manager, StringComparison.Ordinal))
+                {
+                    throw new BusinessRuleException("Chỉ Administrator hoặc Manager mới có quyền phê duyệt hoặc từ chối quyết định.");
+                }
+
+                var readiness = BatchWorkflowReadinessService.ComputeFromBatchEntity(batch);
+                var lineage = DecisionLineageHelper.EvaluateBatch(batch);
+
                 if (
                     status == ApprovalStatus.Rejected ||
                     status == ApprovalStatus.Approved)
                 {
+                    if (!readiness.IsScoresComplete || !readiness.IsAhpReady || !readiness.IsTopsisComplete)
+                    {
+                        var reason = !string.IsNullOrWhiteSpace(lineage.StaleReason)
+                            ? lineage.StaleReason
+                            : $"Không thể {GetDecisionVerb(status)} vì dữ liệu điểm, AHP (CR <= 0.10) hoặc xếp hạng TOPSIS chưa đầy đủ hoặc đã hết hiệu lực. Vui lòng tính lại trước khi phê duyệt.";
+                        throw new BusinessRuleException(reason);
+                    }
+
                     await EnsureTopsisCompleteAsync(
                         batchId,
                         batch.Suppliers,
                         status);
                 }
 
+                TopsisResult? selectedTopsis = null;
                 if (
                     status == ApprovalStatus.Approved &&
                     supplierId.HasValue)
@@ -935,31 +1075,31 @@ public class DecisionResultService
                             "Nhà cung cấp không thuộc Evaluation Batch này.");
                     }
 
-                    var topsisResult =
-                        await _context.TopsisResults
-                            .AsNoTracking()
-                            .FirstOrDefaultAsync(
-                                x =>
-                                    x.BatchId == batchId
-                                    && x.SupplierId == supplierId.Value);
+                    selectedTopsis =
+                        batch.TopsisResults
+                            .FirstOrDefault(x => x.SupplierId == supplierId.Value);
 
-                    if (topsisResult == null)
+                    if (selectedTopsis == null)
                     {
                         throw new BusinessRuleException(
                             "Nhà cung cấp không có kết quả TOPSIS trong Batch.");
                     }
 
-                    if (topsisResult.RankNo <= 0)
+                    if (selectedTopsis.RankNo <= 0)
                     {
                         throw new BusinessRuleException(
                             "Kết quả TOPSIS của nhà cung cấp không hợp lệ.");
                     }
 
-                    if (topsisResult.RankNo != 1 && string.IsNullOrWhiteSpace(notes))
+                    if (selectedTopsis.RankNo != 1 && string.IsNullOrWhiteSpace(notes))
                     {
                         throw new BusinessRuleException(
-                            $"Nhà cung cấp được chọn xếp hạng #{topsisResult.RankNo} (không phải Hạng 1). Bắt buộc phải nhập lý do giải trình phê duyệt.");
+                            $"Nhà cung cấp được chọn xếp hạng #{selectedTopsis.RankNo} (không phải Hạng 1). Bắt buộc phải nhập lý do giải trình phê duyệt.");
                     }
+                }
+                else if (status == ApprovalStatus.Approved)
+                {
+                    throw new BusinessRuleException("Phải chọn nhà cung cấp khi phê duyệt kết quả.");
                 }
 
                 var nowUtc = DateTime.UtcNow;
@@ -972,57 +1112,6 @@ public class DecisionResultService
                         expectedRowVersion,
                         newStatus: BatchStatus.Completed,
                         completedAt: nowUtc);
-
-                    var evaluationScores = await _context.EvaluationScores
-                        .AsNoTracking()
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                    var ahpComparisons = await _context.AhppairwiseComparisons
-                        .AsNoTracking()
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                    var ahpResult = await _context.Ahpresults
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(x => x.BatchId == batchId);
-
-                    var ahpWeights = await _context.AhpcriteriaWeights
-                        .AsNoTracking()
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                    var idealSolutions = await _context.TopsisIdealSolutions
-                        .AsNoTracking()
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                    var topsisResults = await _context.TopsisResults
-                        .AsNoTracking()
-                        .Where(x => x.BatchId == batchId)
-                        .ToListAsync();
-
-                    var finalSnapshotPayload = await BuildCompleteSnapshotPayloadAsync(
-                        batch,
-                        "FinalApproval",
-                        selectedSupplierId: supplierId,
-                        actorUserId: approvedBy,
-                        notes: notes,
-                        evaluationScores: evaluationScores,
-                        ahpComparisons: ahpComparisons,
-                        ahpResult: ahpResult,
-                        ahpWeights: ahpWeights,
-                        idealSolutions: idealSolutions,
-                        topsisResults: topsisResults);
-
-                    _context.BatchRoundSnapshots.Add(new BatchRoundSnapshot
-                    {
-                        BatchId = batchId,
-                        SnapshotType = "FinalApproval",
-                        SnapshotData = System.Text.Json.JsonSerializer.Serialize(finalSnapshotPayload, SnapshotJsonOptions),
-                        CreatedAt = nowUtc,
-                        CreatedBy = approvedBy
-                    });
                 }
                 else
                 {
@@ -1045,6 +1134,96 @@ public class DecisionResultService
                     };
 
                 _context.Approvals.Add(approval);
+                await _context.SaveChangesAsync();
+
+                if (isFinal && status == ApprovalStatus.Approved)
+                {
+                    var evaluationScores = batch.EvaluationScores.ToList();
+                    var ahpComparisons = batch.AhppairwiseComparisons.ToList();
+                    var ahpResult = batch.Ahpresult;
+                    var ahpWeights = batch.AhpcriteriaWeights.ToList();
+                    var idealSolutions = batch.TopsisIdealSolutions.ToList();
+                    var topsisResults = batch.TopsisResults.ToList();
+                    var committeeAssignments = batch.AhpevaluatorAssignments.ToList();
+                    var evaluatorComparisons = batch.AhpevaluatorComparisons.ToList();
+
+                    var finalSnapshotPayload = await BuildCompleteSnapshotPayloadAsync(
+                        batch,
+                        "FinalApproval",
+                        approvalId: approval.ApprovalId,
+                        selectedSupplierId: supplierId,
+                        actorUser: actorUser,
+                        decidedAtUtc: nowUtc,
+                        notes: notes,
+                        lineage: lineage,
+                        evaluationScores: evaluationScores,
+                        ahpComparisons: ahpComparisons,
+                        ahpResult: ahpResult,
+                        ahpWeights: ahpWeights,
+                        idealSolutions: idealSolutions,
+                        topsisResults: topsisResults,
+                        committeeAssignments: committeeAssignments,
+                        evaluatorComparisons: evaluatorComparisons);
+
+                    _context.BatchRoundSnapshots.Add(new BatchRoundSnapshot
+                    {
+                        BatchId = batchId,
+                        SnapshotType = "FinalApproval",
+                        SnapshotData = System.Text.Json.JsonSerializer.Serialize(finalSnapshotPayload, SnapshotJsonOptions),
+                        CreatedAt = nowUtc,
+                        CreatedBy = approvedBy
+                    });
+                }
+
+                var selectedSup = supplierId.HasValue
+                    ? batch.Suppliers.FirstOrDefault(s => s.SupplierId == supplierId.Value)
+                    : null;
+
+                var auditPayload = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    approval.ApprovalId,
+                    BatchId = batchId,
+                    SupplierId = supplierId,
+                    SupplierCode = selectedSup?.SupplierCode,
+                    SupplierName = selectedSup?.SupplierName,
+                    RankNo = selectedTopsis?.RankNo,
+                    ClosenessCoefficient = selectedTopsis?.ClosenessCoefficient,
+                    Status = status,
+                    IsFinal = isFinal,
+                    Notes = approval.Notes,
+                    ApprovedBy = approvedBy,
+                    ActorUsername = actorUser.Username,
+                    ActorRole = actorUser.Role,
+                    ApprovalDate = nowUtc,
+                    AhpMode = lineage.ExpectedAhpMode,
+                    TopsisInputFingerprint = lineage.ExpectedTopsisInputFingerprint
+                }, SnapshotJsonOptions);
+
+                _context.AuditLogs.Add(new AuditLog
+                {
+                    UserId = approvedBy,
+                    ActionType = status == ApprovalStatus.Approved ? AuditActions.Approve : AuditActions.Reject,
+                    TargetTable = "Approvals",
+                    TargetId = approval.ApprovalId,
+                    NewValue = auditPayload,
+                    ActionTime = nowUtc,
+                    Description = status == ApprovalStatus.Approved
+                        ? $"Approve supplier {selectedSup?.SupplierCode ?? supplierId?.ToString()} for Batch #{batchId}."
+                        : $"Reject decision result for Batch #{batchId}."
+                });
+
+                if (_webhookOutbox != null)
+                {
+                    var eventType = status == ApprovalStatus.Approved ? "decision.approved" : "decision.rejected";
+                    object eventPayload = status == ApprovalStatus.Approved
+                        ? new { batchId, supplierId, approvedBy, approvalId = approval.ApprovalId, approvedAtUtc = nowUtc }
+                        : new { batchId, approvedBy, approvalId = approval.ApprovalId, rejectedAtUtc = nowUtc };
+                    await _webhookOutbox.StageInCurrentTransactionAsync(
+                        eventType,
+                        $"batch:{batchId}:approval:{approval.ApprovalId}",
+                        eventPayload,
+                        nowUtc);
+                }
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -1074,26 +1253,25 @@ public class DecisionResultService
     private async Task<BatchSnapshotPayload> BuildCompleteSnapshotPayloadAsync(
         EvaluationBatch batch,
         string snapshotType,
+        int? approvalId,
         int? selectedSupplierId,
-        int actorUserId,
+        User actorUser,
+        DateTime decidedAtUtc,
         string? notes,
+        BatchLineageStatus lineage,
         List<EvaluationScore> evaluationScores,
         List<AhppairwiseComparison> ahpComparisons,
         Ahpresult? ahpResult,
         List<AhpcriteriaWeight> ahpWeights,
         List<TopsisIdealSolution> idealSolutions,
-        List<TopsisResult> topsisResults)
+        List<TopsisResult> topsisResults,
+        List<AhpevaluatorAssignment> committeeAssignments,
+        List<AhpevaluatorComparison> evaluatorComparisons)
     {
         var supplierMap = batch.Suppliers
             .ToDictionary(s => s.SupplierId, s => s);
         var criteriaMap = batch.Criteria
             .ToDictionary(c => c.CriteriaId, c => c);
-
-        var actorName = await _context.Users
-            .AsNoTracking()
-            .Where(u => u.UserId == actorUserId)
-            .Select(u => u.FullName)
-            .FirstOrDefaultAsync();
 
         var groupInfo = batch.Group != null
             ? (batch.Group.GroupCode, batch.Group.GroupName)
@@ -1115,10 +1293,119 @@ public class DecisionResultService
             supplierMap.TryGetValue(selectedSupplierId.Value, out selectedSupplier);
         }
 
-        var nowUtc = DateTime.UtcNow;
+        var committeeUserIds = committeeAssignments.Select(a => a.UserId).Distinct().ToList();
+        var committeeUsers = committeeUserIds.Count > 0
+            ? await _context.Users
+                .AsNoTracking()
+                .Where(u => committeeUserIds.Contains(u.UserId))
+                .ToDictionaryAsync(u => u.UserId)
+            : new Dictionary<int, User>();
+
+        var totalCommitteeWeight = committeeAssignments.Sum(a => a.ExpertWeight);
+        var committeeItems = committeeAssignments
+            .OrderBy(a => committeeUsers.TryGetValue(a.UserId, out var u) ? u.FullName : string.Empty)
+            .ThenBy(a => a.UserId)
+            .Select(a =>
+            {
+                committeeUsers.TryGetValue(a.UserId, out var u);
+                return new BatchSnapshotCommitteeMemberItem
+                {
+                    UserId = a.UserId,
+                    Username = u?.Username,
+                    FullName = u?.FullName,
+                    Role = u?.Role,
+                    ExpertWeight = a.ExpertWeight,
+                    NormalizedWeightShare = totalCommitteeWeight > 0m
+                        ? Math.Round(a.ExpertWeight / totalCommitteeWeight, 6, MidpointRounding.AwayFromZero)
+                        : 0m,
+                    Status = a.Status,
+                    SubmittedAt = a.SubmittedAt,
+                    IndividualCr = a.IndividualCr,
+                    IsConsistent = a.IsConsistent
+                };
+            })
+            .ToList();
+
+        var evalComparisonItems = evaluatorComparisons
+            .OrderBy(c => c.UserId)
+            .ThenBy(c => criteriaMap.TryGetValue(c.CriteriaRowId, out var r) ? r.CriteriaCode : string.Empty)
+            .ThenBy(c => criteriaMap.TryGetValue(c.CriteriaColId, out var col) ? col.CriteriaCode : string.Empty)
+            .Select(c =>
+            {
+                committeeUsers.TryGetValue(c.UserId, out var u);
+                criteriaMap.TryGetValue(c.CriteriaRowId, out var r);
+                criteriaMap.TryGetValue(c.CriteriaColId, out var col);
+                return new BatchSnapshotEvaluatorComparisonItem
+                {
+                    UserId = c.UserId,
+                    Username = u?.Username,
+                    CriteriaRowId = c.CriteriaRowId,
+                    CriteriaRowCode = r?.CriteriaCode,
+                    CriteriaColId = c.CriteriaColId,
+                    CriteriaColCode = col?.CriteriaCode,
+                    ComparisonValue = c.ComparisonValue
+                };
+            })
+            .ToList();
+
+        double? consensusScorePercent = null;
+        double? meanGeoStdDev = null;
+        if (string.Equals(lineage.ExpectedAhpMode, DecisionLineageHelper.ModeGroup, StringComparison.OrdinalIgnoreCase) &&
+            batch.Criteria.Count >= 2)
+        {
+            var orderedCriteria = batch.Criteria.OrderBy(c => c.CriteriaCode).ToList();
+            var submitted = committeeAssignments
+                .Where(a => string.Equals(a.Status, GroupAHPService.StatusSubmitted, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var compByUser = evaluatorComparisons
+                .GroupBy(c => c.UserId)
+                .ToDictionary(g => g.Key, g => g.ToDictionary(x => (x.CriteriaRowId, x.CriteriaColId), x => x.ComparisonValue));
+
+            var submissions = new List<(double[,] Matrix, double ExpertWeight)>();
+            foreach (var sub in submitted)
+            {
+                if (compByUser.TryGetValue(sub.UserId, out var map))
+                {
+                    var n = orderedCriteria.Count;
+                    var mat = new double[n, n];
+                    var ok = true;
+                    for (var i = 0; i < n && ok; i++)
+                    {
+                        mat[i, i] = 1.0;
+                        for (var j = i + 1; j < n; j++)
+                        {
+                            if (map.TryGetValue((orderedCriteria[i].CriteriaId, orderedCriteria[j].CriteriaId), out var v) && v > 0m)
+                            {
+                                mat[i, j] = (double)v;
+                                mat[j, i] = 1.0 / (double)v;
+                            }
+                            else
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (ok)
+                    {
+                        submissions.Add((mat, (double)sub.ExpertWeight));
+                    }
+                }
+            }
+
+            if (submissions.Count >= 2)
+            {
+                var ahpCalcSvc = new AHPCalculationService();
+                var groupRes = ahpCalcSvc.CalculateGroupAIJ(submissions);
+                consensusScorePercent = groupRes.ConsensusScorePercent;
+                meanGeoStdDev = Math.Round(groupRes.MeanGeometricStdDev, 4, MidpointRounding.AwayFromZero);
+            }
+        }
 
         return new BatchSnapshotPayload
         {
+            SchemaVersion = BatchSnapshotPayload.CurrentSchemaVersion,
             BatchId = batch.BatchId,
             BatchCode = batch.BatchCode,
             BatchName = batch.BatchName,
@@ -1127,15 +1414,25 @@ public class DecisionResultService
             RoundNumber = existingReevalCount + 1,
             SnapshotType = snapshotType,
             MethodVersion = BatchSnapshotPayload.CurrentMethodVersion,
+            ApprovalId = approvalId,
             SelectedSupplierId = selectedSupplierId,
             SelectedSupplierCode = selectedSupplier?.SupplierCode,
             SelectedSupplierName = selectedSupplier?.SupplierName,
-            ApprovedBy = string.Equals(snapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase) ? actorUserId : null,
-            RequestedBy = string.Equals(snapshotType, "Reevaluation", StringComparison.OrdinalIgnoreCase) ? actorUserId : null,
-            ActorName = actorName,
-            ApprovedAt = string.Equals(snapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase) ? nowUtc : null,
-            RequestedAt = string.Equals(snapshotType, "Reevaluation", StringComparison.OrdinalIgnoreCase) ? nowUtc : null,
+            ApprovedBy = string.Equals(snapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase) ? actorUser.UserId : null,
+            RequestedBy = string.Equals(snapshotType, "Reevaluation", StringComparison.OrdinalIgnoreCase) ? actorUser.UserId : null,
+            ActorName = actorUser.FullName,
+            ActorUsername = actorUser.Username,
+            ActorRole = actorUser.Role,
+            ApprovedAt = string.Equals(snapshotType, "FinalApproval", StringComparison.OrdinalIgnoreCase) ? decidedAtUtc : null,
+            RequestedAt = string.Equals(snapshotType, "Reevaluation", StringComparison.OrdinalIgnoreCase) ? decidedAtUtc : null,
+            DecidedAtUtc = decidedAtUtc,
             Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
+            AhpMode = lineage.ExpectedAhpMode,
+            AhpInputFingerprint = lineage.AhpInputFingerprint,
+            ScoresFingerprint = lineage.ScoresFingerprint,
+            TopsisInputFingerprint = lineage.ExpectedTopsisInputFingerprint,
+            ConsensusScorePercent = consensusScorePercent,
+            MeanGeometricStdDev = meanGeoStdDev,
             Suppliers = batch.Suppliers
                 .OrderBy(s => s.SupplierCode)
                 .Select(s => new BatchSnapshotSupplierItem
@@ -1192,6 +1489,8 @@ public class DecisionResultService
                     };
                 })
                 .ToList(),
+            AhpCommitteeMembers = committeeItems,
+            AhpEvaluatorComparisons = evalComparisonItems,
             AhpResult = ahpResult == null
                 ? null
                 : new BatchSnapshotAhpResultItem

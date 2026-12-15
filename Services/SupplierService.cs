@@ -555,6 +555,19 @@ public class SupplierService
             return false;
         }
 
+        if (string.Equals(supplier.Status, EntityStatus.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            var inEvaluatingBatch = await _context.EvaluationBatches
+                .AsNoTracking()
+                .AnyAsync(b => b.Status == BatchStatus.Evaluating && b.Suppliers.Any(s => s.SupplierId == id));
+
+            if (inEvaluatingBatch)
+            {
+                throw new InvalidOperationException(
+                    "Cannot deactivate a supplier while it is participating in an Evaluating batch.");
+            }
+        }
+
 
         supplier.Status =
             supplier.Status ==
@@ -834,13 +847,19 @@ public class SupplierService
             .GetReviewsForSupplierAsync(supplierId);
         scorecard.PostContractSchemaAvailable = postContractList.SchemaAvailable;
         scorecard.PostContractReviews = postContractList.Items;
-        scorecard.PostContractReviewCount = postContractList.Items.Count;
-        if (postContractList.Items.Count > 0)
+
+        // Isolate unverified legacy reviews from risk calibration & verified KPI averages
+        var verifiedReviews = postContractList.Items
+            .Where(r => r.IsVerified && r.DeliveryId.HasValue)
+            .ToList();
+        scorecard.PostContractReviewCount = verifiedReviews.Count;
+        scorecard.UnverifiedPostContractReviewCount = postContractList.Items.Count - verifiedReviews.Count;
+        if (verifiedReviews.Count > 0)
         {
-            scorecard.AveragePostContractKpi = Math.Round(postContractList.Items.Average(r => r.OverallKpiScore), 2);
-            scorecard.AverageOnTimeDeliveryRate = Math.Round(postContractList.Items.Average(r => r.OnTimeDeliveryRate), 1);
-            scorecard.AverageQualityAcceptanceRate = Math.Round(postContractList.Items.Average(r => r.QualityAcceptanceRate), 1);
-            scorecard.AveragePriceComplianceRate = Math.Round(postContractList.Items.Average(r => r.PriceComplianceRate), 1);
+            scorecard.AveragePostContractKpi = Math.Round(verifiedReviews.Average(r => r.OverallKpiScore), 2);
+            scorecard.AverageOnTimeDeliveryRate = Math.Round(verifiedReviews.Average(r => r.OnTimeDeliveryRate), 1);
+            scorecard.AverageQualityAcceptanceRate = Math.Round(verifiedReviews.Average(r => r.QualityAcceptanceRate), 1);
+            scorecard.AveragePriceComplianceRate = Math.Round(verifiedReviews.Average(r => r.PriceComplianceRate), 1);
         }
 
         _riskScoringService.EvaluateRisk(scorecard);

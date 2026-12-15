@@ -273,7 +273,7 @@ BEGIN
 END;
 GO
 
--- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch đã Completed và Supplier thuộc BatchSuppliers
+-- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch Completed, Supplier thuộc BatchSuppliers, và KPI xác thực phải gắn hợp đồng đã xác nhận giao
 CREATE TRIGGER TR_PostContractReviews_ValidateCompletedBatch
 ON PostContractReviews
 AFTER INSERT, UPDATE
@@ -300,6 +300,112 @@ BEGIN
     )
     BEGIN
         RAISERROR(N'SupplierID trong PostContractReviews phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE (i.IsVerified = 1 OR i.DeliveryID IS NOT NULL)
+          AND NOT EXISTS (
+              SELECT 1 FROM ContractAwardDeliveries d
+              WHERE d.DeliveryID = i.DeliveryID
+                AND d.BatchID = i.BatchID
+                AND d.SupplierID = i.SupplierID
+                AND d.Status = N'Confirmed'
+          )
+    )
+    BEGIN
+        RAISERROR(N'KPI sau hợp đồng phải gắn với dòng xác nhận giao hợp đồng (ContractAwardDeliveries) hợp lệ của cùng đợt và nhà cung cấp.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.10. AHPResults: Chặn sửa khi Batch đã Completed hoặc Cancelled
+CREATE TRIGGER TR_AHPResults_ValidateBatchState
+ON AHPResults
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi kết quả AHP khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.11. AHPEvaluatorAssignments: Chặn sửa hội đồng khi Batch đã Completed hoặc Cancelled
+CREATE TRIGGER TR_AHPEvaluatorAssignments_ValidateBatchState
+ON AHPEvaluatorAssignments
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status IN (N'Completed', N'Cancelled')
+    )
+    BEGIN
+        RAISERROR(N'Không thể thay đổi phân công hội đồng AHP khi đợt đánh giá đã hoàn tất hoặc đã hủy.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
+-- 6.12. ContractAwardDeliveries: Chỉ cho xác nhận giao hàng cho Batch Completed có phê duyệt cuối và Supplier hợp lệ
+CREATE TRIGGER TR_ContractAwardDeliveries_ValidateCompletedBatch
+ON ContractAwardDeliveries
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status <> N'Completed'
+    )
+    BEGIN
+        RAISERROR(N'Chỉ được xác nhận giao hợp đồng cho đợt đánh giá đã hoàn tất (Completed).', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM Approvals a
+            WHERE a.ApprovalID = i.ApprovalID
+              AND a.BatchID = i.BatchID
+              AND a.IsFinal = 1
+              AND a.Status = N'Approved'
+        )
+    )
+    BEGIN
+        RAISERROR(N'ApprovalID trong ContractAwardDeliveries phải là phê duyệt cuối (IsFinal = 1) của cùng Batch.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchSuppliers bs
+            WHERE bs.BatchID = i.BatchID AND bs.SupplierID = i.SupplierID
+        )
+    )
+    BEGIN
+        RAISERROR(N'SupplierID trong ContractAwardDeliveries phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
         ROLLBACK TRANSACTION;
         RETURN;
     END

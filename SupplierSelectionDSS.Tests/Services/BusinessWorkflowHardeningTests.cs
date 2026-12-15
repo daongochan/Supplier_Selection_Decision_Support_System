@@ -42,6 +42,142 @@ public class BusinessWorkflowHardeningTests : IDisposable
         return new DecisionResultService(_context, topsisService, NullLogger<DecisionResultService>.Instance);
     }
 
+    private async Task SeedReadyApprovalBatchAsync(
+        int batchId,
+        string batchCode,
+        string batchName,
+        int managerUserId,
+        (int SupplierId, string Code, string Name, int Rank, decimal Cc) firstSupplier,
+        (int SupplierId, string Code, string Name, int Rank, decimal Cc) secondSupplier)
+    {
+        if (await _context.Users.FindAsync(managerUserId) == null)
+        {
+            _context.Users.Add(new User
+            {
+                UserId = managerUserId,
+                Username = $"mgr_{managerUserId}",
+                PasswordHash = "hash",
+                FullName = $"Manager {managerUserId}",
+                Role = UserRole.Manager,
+                Status = EntityStatus.Active,
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        var c1Id = batchId * 10 + 1;
+        var c2Id = batchId * 10 + 2;
+        var c1 = new Criterion { CriteriaId = c1Id, CriteriaCode = $"C{batchId}1", CriteriaName = "Price", CriteriaType = CriteriaType.Cost, Unit = "USD", Status = EntityStatus.Active };
+        var c2 = new Criterion { CriteriaId = c2Id, CriteriaCode = $"C{batchId}2", CriteriaName = "Quality", CriteriaType = CriteriaType.Benefit, Unit = "Score", Status = EntityStatus.Active };
+
+        var sup1 = new Supplier { SupplierId = firstSupplier.SupplierId, SupplierCode = firstSupplier.Code, SupplierName = firstSupplier.Name, Status = EntityStatus.Active };
+        var sup2 = new Supplier { SupplierId = secondSupplier.SupplierId, SupplierCode = secondSupplier.Code, SupplierName = secondSupplier.Name, Status = EntityStatus.Active };
+
+        var batch = new EvaluationBatch
+        {
+            BatchId = batchId,
+            BatchCode = batchCode,
+            BatchName = batchName,
+            Status = BatchStatus.Evaluating,
+            CreatedBy = managerUserId,
+            CreatedAt = DateTime.UtcNow
+        };
+        batch.Suppliers.Add(sup1);
+        batch.Suppliers.Add(sup2);
+        batch.Criteria.Add(c1);
+        batch.Criteria.Add(c2);
+
+        _context.Criteria.AddRange(c1, c2);
+        _context.Suppliers.AddRange(sup1, sup2);
+        _context.EvaluationBatches.Add(batch);
+
+        var scores = new List<EvaluationScore>
+        {
+            new() { BatchId = batchId, SupplierId = sup1.SupplierId, CriteriaId = c1Id, ScoreValue = 100m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, SupplierId = sup1.SupplierId, CriteriaId = c2Id, ScoreValue = 9m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, SupplierId = sup2.SupplierId, CriteriaId = c1Id, ScoreValue = 120m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, SupplierId = sup2.SupplierId, CriteriaId = c2Id, ScoreValue = 8m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow }
+        };
+        _context.EvaluationScores.AddRange(scores);
+
+        var pairs = new List<AhppairwiseComparison>
+        {
+            new() { BatchId = batchId, CriteriaRowId = c1Id, CriteriaColId = c1Id, ComparisonValue = 1m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, CriteriaRowId = c2Id, CriteriaColId = c2Id, ComparisonValue = 1m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, CriteriaRowId = c1Id, CriteriaColId = c2Id, ComparisonValue = 1m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow },
+            new() { BatchId = batchId, CriteriaRowId = c2Id, CriteriaColId = c1Id, ComparisonValue = 1m, EvaluatedBy = managerUserId, EvaluatedAt = DateTime.UtcNow }
+        };
+        _context.AhppairwiseComparisons.AddRange(pairs);
+
+        var (_, ahpInputFp) = DecisionLineageHelper.ComputeAhpInputFingerprint(
+            batch.Criteria,
+            pairs,
+            Array.Empty<AhpevaluatorAssignment>(),
+            Array.Empty<AhpevaluatorComparison>());
+
+        var ahpResult = new Ahpresult
+        {
+            BatchId = batchId,
+            LambdaMax = 2m,
+            Civalue = 0m,
+            Rivalue = 0m,
+            Crvalue = 0m,
+            IsConsistent = true,
+            N = 2,
+            CalculatedAt = DateTime.UtcNow,
+            AhpMode = DecisionLineageHelper.ModeSingle,
+            InputFingerprint = ahpInputFp
+        };
+        _context.Ahpresults.Add(ahpResult);
+
+        var weights = new List<AhpcriteriaWeight>
+        {
+            new() { BatchId = batchId, CriteriaId = c1Id, WeightValue = 0.5m },
+            new() { BatchId = batchId, CriteriaId = c2Id, WeightValue = 0.5m }
+        };
+        _context.AhpcriteriaWeights.AddRange(weights);
+
+        var ahpOutputFp = DecisionLineageHelper.ComputeAhpOutputFingerprint(
+            DecisionLineageHelper.ModeSingle,
+            ahpInputFp,
+            ahpResult,
+            batch.Criteria,
+            weights);
+        var scoresFp = DecisionLineageHelper.ComputeScoresFingerprint(batch.Suppliers, batch.Criteria, scores);
+        var topsisFp = DecisionLineageHelper.ComputeTopsisInputFingerprint(scoresFp, ahpOutputFp);
+
+        _context.TopsisIdealSolutions.AddRange(
+            new TopsisIdealSolution { BatchId = batchId, CriteriaId = c1Id, Pisvalue = 0.30m, Nisvalue = 0.40m },
+            new TopsisIdealSolution { BatchId = batchId, CriteriaId = c2Id, Pisvalue = 0.40m, Nisvalue = 0.30m }
+        );
+
+        _context.TopsisResults.AddRange(
+            new TopsisResult
+            {
+                BatchId = batchId,
+                SupplierId = sup1.SupplierId,
+                RankNo = firstSupplier.Rank,
+                DistanceToPis = 0.10m,
+                DistanceToNis = 0.50m,
+                ClosenessCoefficient = firstSupplier.Cc,
+                CalculatedAt = DateTime.UtcNow,
+                InputFingerprint = topsisFp
+            },
+            new TopsisResult
+            {
+                BatchId = batchId,
+                SupplierId = sup2.SupplierId,
+                RankNo = secondSupplier.Rank,
+                DistanceToPis = 0.30m,
+                DistanceToNis = 0.25m,
+                ClosenessCoefficient = secondSupplier.Cc,
+                CalculatedAt = DateTime.UtcNow,
+                InputFingerprint = topsisFp
+            }
+        );
+
+        await _context.SaveChangesAsync();
+    }
+
     // =========================================================
     // C4: APPROVAL WORKFLOW — REQUIRE REASON FOR NON-RANK-1
     // =========================================================
@@ -50,28 +186,13 @@ public class BusinessWorkflowHardeningTests : IDisposable
     public async Task ApproveAsync_NonRank1SupplierWithoutReason_ThrowsBusinessRuleException()
     {
         // Arrange
-        var batch = new EvaluationBatch
-        {
-            BatchId = 101,
-            BatchCode = "B101",
-            BatchName = "Đợt thử nghiệm",
-            Status = BatchStatus.Evaluating
-        };
-
-        var sup1 = new Supplier { SupplierId = 1, SupplierCode = "S01", SupplierName = "Nhà cung cấp 1", Status = EntityStatus.Active };
-        var sup2 = new Supplier { SupplierId = 2, SupplierCode = "S02", SupplierName = "Nhà cung cấp 2", Status = EntityStatus.Active };
-
-        batch.Suppliers.Add(sup1);
-        batch.Suppliers.Add(sup2);
-
-        _context.EvaluationBatches.Add(batch);
-
-        _context.TopsisResults.AddRange(
-            new TopsisResult { BatchId = 101, SupplierId = 1, RankNo = 1, ClosenessCoefficient = 0.85m },
-            new TopsisResult { BatchId = 101, SupplierId = 2, RankNo = 2, ClosenessCoefficient = 0.72m }
-        );
-
-        await _context.SaveChangesAsync();
+        await SeedReadyApprovalBatchAsync(
+            101,
+            "B101",
+            "Đợt thử nghiệm",
+            99,
+            (1, "S01", "Nhà cung cấp 1", 1, 0.85m),
+            (2, "S02", "Nhà cung cấp 2", 2, 0.72m));
 
         var service = CreateDecisionResultService();
 
@@ -93,28 +214,13 @@ public class BusinessWorkflowHardeningTests : IDisposable
     public async Task ApproveAsync_NonRank1SupplierWithReason_Succeeds()
     {
         // Arrange
-        var batch = new EvaluationBatch
-        {
-            BatchId = 102,
-            BatchCode = "B102",
-            BatchName = "Đợt thử nghiệm 2",
-            Status = BatchStatus.Evaluating
-        };
-
-        var sup1 = new Supplier { SupplierId = 11, SupplierCode = "S11", SupplierName = "Nhà cung cấp 11", Status = EntityStatus.Active };
-        var sup2 = new Supplier { SupplierId = 12, SupplierCode = "S12", SupplierName = "Nhà cung cấp 12", Status = EntityStatus.Active };
-
-        batch.Suppliers.Add(sup1);
-        batch.Suppliers.Add(sup2);
-
-        _context.EvaluationBatches.Add(batch);
-
-        _context.TopsisResults.AddRange(
-            new TopsisResult { BatchId = 102, SupplierId = 11, RankNo = 1, ClosenessCoefficient = 0.88m },
-            new TopsisResult { BatchId = 102, SupplierId = 12, RankNo = 2, ClosenessCoefficient = 0.75m }
-        );
-
-        await _context.SaveChangesAsync();
+        await SeedReadyApprovalBatchAsync(
+            102,
+            "B102",
+            "Đợt thử nghiệm 2",
+            99,
+            (11, "S11", "Nhà cung cấp 11", 1, 0.88m),
+            (12, "S12", "Nhà cung cấp 12", 2, 0.75m));
 
         var service = CreateDecisionResultService();
 
@@ -133,26 +239,13 @@ public class BusinessWorkflowHardeningTests : IDisposable
     public async Task ApproveAsync_Rank1SupplierWithoutReason_Succeeds()
     {
         // Arrange
-        var batch = new EvaluationBatch
-        {
-            BatchId = 103,
-            BatchCode = "B103",
-            BatchName = "Đợt thử nghiệm 3",
-            Status = BatchStatus.Evaluating
-        };
-
-        var sup1 = new Supplier { SupplierId = 21, SupplierCode = "S21", SupplierName = "Nhà cung cấp 21", Status = EntityStatus.Active };
-        var sup2 = new Supplier { SupplierId = 22, SupplierCode = "S22", SupplierName = "Nhà cung cấp 22", Status = EntityStatus.Active };
-        batch.Suppliers.Add(sup1);
-        batch.Suppliers.Add(sup2);
-
-        _context.EvaluationBatches.Add(batch);
-        _context.TopsisResults.AddRange(
-            new TopsisResult { BatchId = 103, SupplierId = 21, RankNo = 1, ClosenessCoefficient = 0.92m },
-            new TopsisResult { BatchId = 103, SupplierId = 22, RankNo = 2, ClosenessCoefficient = 0.65m }
-        );
-
-        await _context.SaveChangesAsync();
+        await SeedReadyApprovalBatchAsync(
+            103,
+            "B103",
+            "Đợt thử nghiệm 3",
+            99,
+            (21, "S21", "Nhà cung cấp 21", 1, 0.92m),
+            (22, "S22", "Nhà cung cấp 22", 2, 0.65m));
 
         var service = CreateDecisionResultService();
 
@@ -342,28 +435,13 @@ public class BusinessWorkflowHardeningTests : IDisposable
     public async Task ApproveAsync_FinalApproval_CreatesBatchRoundSnapshot()
     {
         // Arrange
-        var batch = new EvaluationBatch
-        {
-            BatchId = 301,
-            BatchCode = "B301",
-            BatchName = "Đợt snapshot phê duyệt",
-            Status = BatchStatus.Evaluating
-        };
-
-        var sup1 = new Supplier { SupplierId = 41, SupplierCode = "S41", SupplierName = "Nhà cung cấp 41", Status = EntityStatus.Active };
-        var sup2 = new Supplier { SupplierId = 42, SupplierCode = "S42", SupplierName = "Nhà cung cấp 42", Status = EntityStatus.Active };
-        batch.Suppliers.Add(sup1);
-        batch.Suppliers.Add(sup2);
-
-        _context.EvaluationBatches.Add(batch);
-        _context.TopsisResults.AddRange(
-            new TopsisResult { BatchId = 301, SupplierId = 41, RankNo = 1, ClosenessCoefficient = 0.95m },
-            new TopsisResult { BatchId = 301, SupplierId = 42, RankNo = 2, ClosenessCoefficient = 0.65m }
-        );
-        _context.AhpcriteriaWeights.Add(
-            new AhpcriteriaWeight { BatchId = 301, CriteriaId = 1, WeightValue = 1.0m }
-        );
-        await _context.SaveChangesAsync();
+        await SeedReadyApprovalBatchAsync(
+            301,
+            "B301",
+            "Đợt snapshot phê duyệt",
+            1,
+            (41, "S41", "Nhà cung cấp 41", 1, 0.95m),
+            (42, "S42", "Nhà cung cấp 42", 2, 0.65m));
 
         var service = CreateDecisionResultService();
 
@@ -384,6 +462,27 @@ public class BusinessWorkflowHardeningTests : IDisposable
     public async Task RequestReevaluationAsync_CreatesSnapshotBeforeClearingOldData()
     {
         // Arrange
+        _context.Users.Add(new User
+        {
+            UserId = 1,
+            Username = "mgr_302",
+            PasswordHash = "hash",
+            FullName = "Manager 302",
+            Role = UserRole.Manager,
+            Status = EntityStatus.Active,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        var crit = new Criterion
+        {
+            CriteriaId = 1,
+            CriteriaCode = "C1",
+            CriteriaName = "Cost",
+            CriteriaType = CriteriaType.Cost,
+            Unit = "USD",
+            Status = EntityStatus.Active
+        };
+
         var batch = new EvaluationBatch
         {
             BatchId = 302,
@@ -394,7 +493,9 @@ public class BusinessWorkflowHardeningTests : IDisposable
 
         var sup1 = new Supplier { SupplierId = 51, SupplierCode = "S51", SupplierName = "Nhà cung cấp 51", Status = EntityStatus.Active };
         batch.Suppliers.Add(sup1);
+        batch.Criteria.Add(crit);
 
+        _context.Criteria.Add(crit);
         _context.EvaluationBatches.Add(batch);
         _context.EvaluationScores.Add(new EvaluationScore
         {

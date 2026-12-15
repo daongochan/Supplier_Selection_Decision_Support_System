@@ -22,18 +22,80 @@ var builder = WebApplication.CreateBuilder(args);
 
 QuestPDF.Settings.License = LicenseType.Community;
 
-// Memory & Distributed cache for security components and KPI caching
+// Memory cache for read-side local caching and multi-instance readiness validation
 builder.Services.AddMemoryCache(options =>
 {
     options.SizeLimit = 10_000;
 });
-builder.Services.AddDistributedMemoryCache();
 
-var keysDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "keys");
-Directory.CreateDirectory(keysDirectory);
-builder.Services.AddDataProtection()
-    .SetApplicationName("SupplierSelectionDSS")
-    .PersistKeysToFileSystem(new DirectoryInfo(keysDirectory));
+var multiInstanceOptions = new SupplierSelectionDSS.Models.MultiInstanceOptions();
+builder.Configuration.GetSection(SupplierSelectionDSS.Models.MultiInstanceOptions.SectionName).Bind(multiInstanceOptions);
+builder.Services.Configure<SupplierSelectionDSS.Models.MultiInstanceOptions>(
+    builder.Configuration.GetSection(SupplierSelectionDSS.Models.MultiInstanceOptions.SectionName));
+
+if (!multiInstanceOptions.Enabled)
+{
+    // Local in-process IDistributedCache fallback ONLY for single-node mode
+    builder.Services.AddDistributedMemoryCache();
+}
+else
+{
+    if (!multiInstanceOptions.UseDatabaseDataProtectionKeys)
+    {
+        throw new InvalidOperationException(
+            "MultiInstance mode requires MultiInstance:UseDatabaseDataProtectionKeys = true to persist DataProtection keys in SQL Server.");
+    }
+
+    var configuredReportsDir = builder.Configuration["Reports:Directory"];
+    var effectiveReportsDir = !string.IsNullOrWhiteSpace(configuredReportsDir)
+        ? configuredReportsDir.Trim()
+        : multiInstanceOptions.SharedReportsDirectory?.Trim();
+
+    if (string.IsNullOrWhiteSpace(effectiveReportsDir) || !Path.IsPathRooted(effectiveReportsDir))
+    {
+        throw new InvalidOperationException(
+            "MultiInstance mode requires an absolute shared reports directory path in Reports:Directory or MultiInstance:SharedReportsDirectory.");
+    }
+}
+
+if (multiInstanceOptions.Enabled || multiInstanceOptions.UseDatabaseDataProtectionKeys)
+{
+    builder.Services.AddSingleton<Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository, SupplierSelectionDSS.Infrastructure.Security.SqlXmlRepository>();
+    var dpBuilder = builder.Services.AddDataProtection()
+        .SetApplicationName("SupplierSelectionDSS");
+    if (!string.IsNullOrWhiteSpace(multiInstanceOptions.KeyEncryptionCertificatePath))
+    {
+        var certPath = Path.GetFullPath(multiInstanceOptions.KeyEncryptionCertificatePath.Trim());
+        if (!File.Exists(certPath))
+        {
+            throw new InvalidOperationException(
+                $"Configured MultiInstance:KeyEncryptionCertificatePath '{certPath}' does not exist.");
+        }
+
+        var cert = Path.GetExtension(certPath).Equals(".cer", StringComparison.OrdinalIgnoreCase)
+            ? System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(certPath)
+            : System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(
+                certPath,
+                string.IsNullOrEmpty(multiInstanceOptions.KeyEncryptionCertificatePassword)
+                    ? null
+                    : multiInstanceOptions.KeyEncryptionCertificatePassword);
+        dpBuilder.ProtectKeysWithCertificate(cert);
+    }
+
+    builder.Services.AddOptions<Microsoft.AspNetCore.DataProtection.KeyManagement.KeyManagementOptions>()
+        .Configure<Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository>((opts, xmlRepo) =>
+        {
+            opts.XmlRepository = xmlRepo;
+        });
+}
+else
+{
+    var keysDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "keys");
+    Directory.CreateDirectory(keysDirectory);
+    builder.Services.AddDataProtection()
+        .SetApplicationName("SupplierSelectionDSS")
+        .PersistKeysToFileSystem(new DirectoryInfo(keysDirectory));
+}
 
 builder.Services.AddSingleton<ILoginAttemptService, LoginAttemptService>();
 
@@ -86,7 +148,9 @@ builder.Services.Configure<GzipCompressionProviderOptions>(options =>
     options.Level = CompressionLevel.Fastest;
 });
 
-builder.Services.AddHealthChecks();
+builder.Services.AddScoped<SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe>();
+builder.Services.AddHealthChecks()
+    .AddCheck<SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe>("database", tags: new[] { "ready" });
 
 builder.Services.AddAuthorization();
 
@@ -167,6 +231,9 @@ builder.Services.Configure<SupplierSelectionDSS.Models.WebhookOptions>(
     builder.Configuration.GetSection(SupplierSelectionDSS.Models.WebhookOptions.SectionName));
 builder.Services.AddHttpClient(SupplierSelectionDSS.Infrastructure.Webhooks.OutboundWebhookDispatcher.ClientName);
 builder.Services.AddScoped<SupplierSelectionDSS.Infrastructure.Webhooks.IWebhookDispatcher, SupplierSelectionDSS.Infrastructure.Webhooks.OutboundWebhookDispatcher>();
+builder.Services.AddScoped<SupplierSelectionDSS.Infrastructure.Webhooks.IWebhookOutboxService, SupplierSelectionDSS.Infrastructure.Webhooks.WebhookOutboxService>();
+builder.Services.AddSingleton<SupplierSelectionDSS.Infrastructure.Webhooks.WebhookOutboxDeliveryService>();
+builder.Services.AddHostedService<SupplierSelectionDSS.Infrastructure.Webhooks.WebhookOutboxBackgroundWorker>();
 builder.Services.AddScoped<OrderAllocationService>();
 builder.Services.AddScoped<PostContractReviewService>();
 builder.Services.AddScoped<WorkflowNotificationService>();
@@ -300,6 +367,12 @@ builder.Services
 
 var app = builder.Build();
 
+if (multiInstanceOptions.Enabled && string.IsNullOrWhiteSpace(multiInstanceOptions.KeyEncryptionCertificatePath))
+{
+    app.Logger.LogWarning(
+        "MultiInstance mode is enabled without KeyEncryptionCertificatePath. Configure an X.509 certificate before production scale-out so DataProtection keys in dbo.DataProtectionKeys are encrypted at rest.");
+}
+
 // =========================================================
 // HTTP PIPELINE
 // =========================================================
@@ -347,17 +420,22 @@ app.Use(async (context, next) =>
     await next();
 });
 
+// Correlation ID middleware for end-to-end request traceability
+app.UseMiddleware<SupplierSelectionDSS.Infrastructure.Middleware.CorrelationIdMiddleware>();
+
 // Response Compression (Brotli/Gzip)
 app.UseResponseCompression();
 
 // Bắt và chuyển hướng toàn bộ các HTTP status code không có body (400-599) sang Error view, chống màn hình trắng
 app.UseStatusCodePagesWithReExecute("/Home/Error", "?statusCode={0}");
 
-// Chỉ áp dụng StatusCodePages cho GET và HEAD để render giao diện chống màn hình trắng.
-// Các request POST/PUT/DELETE bị lỗi (như CSRF 400) giữ nguyên response code gốc mà không re-execute view.
+// Chỉ áp dụng StatusCodePages cho GET và HEAD giao diện để render view chống màn hình trắng.
+// Các request non-GET/HEAD, /health*, /api* giữ nguyên response gốc (JSON/status code như 503, 401, 403).
 app.Use(async (context, next) =>
 {
-    if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+    if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+        || context.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase)
+        || context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
     {
         var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IStatusCodePagesFeature>();
         if (feature != null)
@@ -409,7 +487,25 @@ app.UseAuthorization();
 // ROUTING & ENDPOINTS
 // =========================================================
 
-app.MapHealthChecks("/health");
+var readinessHealthOptions = new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready"),
+    ResultStatusCodes =
+    {
+        [Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Healthy] = StatusCodes.Status200OK,
+        [Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded] = StatusCodes.Status503ServiceUnavailable,
+        [Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable
+    },
+    ResponseWriter = SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe.WriteHealthResponseAsync
+};
+
+app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = _ => false,
+    ResponseWriter = SupplierSelectionDSS.Infrastructure.Health.DatabaseReadinessProbe.WriteLivenessResponseAsync
+});
+app.MapHealthChecks("/health", readinessHealthOptions);
+app.MapHealthChecks("/health/ready", readinessHealthOptions);
 
 app.MapControllerRoute(
     name: "default",

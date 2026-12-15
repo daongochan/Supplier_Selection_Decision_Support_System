@@ -83,6 +83,7 @@ public partial class AiCopilotService
         var groundedFacts = BuildGroundedDecisionFacts(result);
         var transportReq = new AiTransportRequest
         {
+            Purpose = "DecisionBrief",
             SystemInstruction =
                 "You are an enterprise procurement decision analyst. Summarize only the verified AHP/TOPSIS/VIKOR/Sensitivity JSON data provided. Never invent numbers, suppliers, or criteria not present in the facts. Keep output crisp, formal English.",
             UserPrompt =
@@ -419,6 +420,7 @@ public partial class AiCopilotService
 
         var resp = await _transport.GenerateStructuredJsonAsync(new AiTransportRequest
         {
+            Purpose = "OverrideDraft",
             SystemInstruction =
                 "You are a procurement governance assistant helping a Manager write an audit-ready approval/override justification. Keep draftJustification concise (max 450 characters), factual, and strictly aligned to the provided numbers.",
             UserPrompt = "Draft a concise approval justification based on:\n" + facts,

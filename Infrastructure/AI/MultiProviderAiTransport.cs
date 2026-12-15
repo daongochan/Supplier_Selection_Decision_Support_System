@@ -43,7 +43,7 @@ public class MultiProviderAiTransport : IAiCopilotTransport
 
     public string DescribeConfiguredMode()
     {
-        var provider = ResolveProviderChoice(out var geminiKey, out var openAiEndpoint, out _);
+        var provider = ResolveProviderChoice("General", out var geminiKey, out var openAiEndpoint, out _);
         return provider switch
         {
             "Gemini" => string.IsNullOrWhiteSpace(geminiKey)
@@ -60,7 +60,7 @@ public class MultiProviderAiTransport : IAiCopilotTransport
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var selectedProvider = ResolveProviderChoice(out var geminiKey, out var openAiEndpoint, out var openAiKey);
+        var selectedProvider = ResolveProviderChoice(request.Purpose, out var geminiKey, out var openAiEndpoint, out var openAiKey);
         if (selectedProvider == "Deterministic")
         {
             return new AiTransportResponse
@@ -129,7 +129,19 @@ public class MultiProviderAiTransport : IAiCopilotTransport
         return trimmed;
     }
 
-    private string ResolveProviderChoice(out string? geminiKey, out string openAiEndpoint, out string? openAiKey)
+    private bool IsPurposeAllowed(string? purpose)
+    {
+        return (purpose ?? "General").Trim() switch
+        {
+            "DecisionBrief" => _options.EnableDecisionBrief,
+            "OverrideDraft" => _options.EnableOverrideDraft,
+            "RfqExtraction" => _options.EnableRfqExtraction,
+            "AhpCoach" => _options.EnableAhpCoach,
+            _ => true
+        };
+    }
+
+    private string ResolveProviderChoice(string? purpose, out string? geminiKey, out string openAiEndpoint, out string? openAiKey)
     {
         geminiKey = !string.IsNullOrWhiteSpace(_options.GeminiApiKey)
             ? _options.GeminiApiKey.Trim()
@@ -143,9 +155,14 @@ public class MultiProviderAiTransport : IAiCopilotTransport
             ? _options.OpenAiCompatibleApiKey.Trim()
             : Environment.GetEnvironmentVariable("DSS_OPENAI_API_KEY")?.Trim();
 
+        if (!_options.AllowExternalProviders || !IsPurposeAllowed(purpose))
+        {
+            return "Deterministic";
+        }
+
         var configured = Environment.GetEnvironmentVariable("DSS_AI_PROVIDER")?.Trim()
             ?? _options.Provider?.Trim()
-            ?? "Auto";
+            ?? "Offline";
 
         if (configured.Equals("Deterministic", StringComparison.OrdinalIgnoreCase) ||
             configured.Equals("Offline", StringComparison.OrdinalIgnoreCase))
@@ -165,7 +182,7 @@ public class MultiProviderAiTransport : IAiCopilotTransport
             return "OpenAiCompatible";
         }
 
-        // Auto mode: prefer Gemini when key exists; else OpenAI-compatible if explicitly enabled/env-set; else offline deterministic
+        // Auto mode (only reachable when AllowExternalProviders == true AND purpose is enabled):
         if (!string.IsNullOrWhiteSpace(geminiKey))
         {
             return "Gemini";
@@ -206,9 +223,15 @@ public class MultiProviderAiTransport : IAiCopilotTransport
                 ["store"] = false
             };
 
-            var binaryDocs = request.Documents
-                .Where(d => d.RawBytes.Length > 0 && GeminiDocumentMimeTypes.Contains(d.MimeType))
-                .ToList();
+            var binaryDocs = _options.AllowRawDocumentUpload
+                ? request.Documents
+                    .Where(d => d.RawBytes.Length > 0 && GeminiDocumentMimeTypes.Contains(d.MimeType))
+                    .ToList()
+                : new List<AiDocumentAttachment>();
+
+            var promptText = _options.MinimizeExternalPayload && request.UserPrompt.Length > 12000
+                ? request.UserPrompt[..12000]
+                : request.UserPrompt;
 
             if (binaryDocs.Count > 0)
             {
@@ -225,13 +248,13 @@ public class MultiProviderAiTransport : IAiCopilotTransport
                 inputBlocks.Add(new
                 {
                     type = "text",
-                    text = request.UserPrompt
+                    text = promptText
                 });
                 payload["input"] = inputBlocks;
             }
             else
             {
-                payload["input"] = request.UserPrompt;
+                payload["input"] = promptText;
             }
 
             if (request.JsonSchema.HasValue)

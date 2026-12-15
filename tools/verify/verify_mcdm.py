@@ -14,9 +14,12 @@ Usage:
     uv run --with numpy python tools/verify/verify_mcdm.py
 """
 
+import argparse
+import heapq
 import json
 import math
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 try:
@@ -478,30 +481,36 @@ def _run_simplex_tableau(tab, basis, num_rows, obj_row, rhs_col, allowed_cols_li
         _pivot_tableau(tab, basis, leave_row, enter_col)
 
 
-def solve_order_allocation_lp(
+def _solve_continuous_lp(
     closeness,
-    unit_prices,
-    lead_times,
-    min_quantities,
-    max_capacities,
-    total_demand,
-    max_share_percent,
+    step_prices,
+    step_leads,
+    lb,
+    ub,
+    total_units,
     budget_ceiling=None,
     max_weighted_lead_time=None,
 ):
-    """Independent Two-Phase Simplex LP solver + HHI for Phase 4 multi-sourcing order allocation."""
     m = len(closeness)
-    share_pct = max(5.0, min(100.0, float(max_share_percent)))
-    cap_limit = (share_pct / 100.0) * total_demand
-    eff_upper = [min(max_capacities[i], cap_limit) for i in range(m)]
-    sum_min = sum(min_quantities)
-    rem_demand = max(0.0, total_demand - sum_min)
+    eff_upper = [float(u) for u in ub]
+    min_q = [float(l) for l in lb]
+    sum_min = sum(min_q)
+    rem_demand = max(0.0, float(total_units) - sum_min)
 
-    has_budget = budget_ceiling is not None and budget_ceiling > 0 and any(p > 1e-9 for p in unit_prices)
-    rem_budget = max(0.0, budget_ceiling - sum(unit_prices[i] * min_quantities[i] for i in range(m))) if has_budget else 0.0
+    has_budget = budget_ceiling is not None and budget_ceiling > 0 and any(p > 1e-12 for p in step_prices)
+    rem_budget = (float(budget_ceiling) - sum(step_prices[i] * min_q[i] for i in range(m))) if has_budget else 0.0
+    if has_budget and rem_budget < -1e-6:
+        return False, []
+    rem_budget = max(0.0, rem_budget)
 
-    has_lead = max_weighted_lead_time is not None and max_weighted_lead_time > 0 and any(t > 1e-9 for t in lead_times)
-    rem_lead_rhs = max(0.0, max_weighted_lead_time * total_demand - sum(lead_times[i] * min_quantities[i] for i in range(m))) if has_lead else 0.0
+    has_lead = max_weighted_lead_time is not None and max_weighted_lead_time > 0 and any(t > 1e-12 for t in step_leads)
+    rem_lead_rhs = (float(max_weighted_lead_time) * float(total_units) - sum(step_leads[i] * min_q[i] for i in range(m))) if has_lead else 0.0
+    if has_lead and rem_lead_rhs < -1e-6:
+        return False, []
+    rem_lead_rhs = max(0.0, rem_lead_rhs)
+
+    if rem_demand <= 1e-9:
+        return True, min_q
 
     slack_count = m + (1 if has_budget else 0) + (1 if has_lead else 0)
     num_rows = 1 + slack_count
@@ -523,13 +532,13 @@ def solve_order_allocation_lp(
         r = 1 + i
         tab[r][i] = 1.0
         tab[r][m + i] = 1.0
-        tab[r][rhs_col] = max(0.0, eff_upper[i] - min_quantities[i])
+        tab[r][rhs_col] = max(0.0, eff_upper[i] - min_q[i])
         basis[r] = m + i
 
     next_row = 1 + m
     if has_budget:
         for j in range(m):
-            tab[next_row][j] = unit_prices[j]
+            tab[next_row][j] = step_prices[j]
         tab[next_row][m + next_row - 1] = 1.0
         tab[next_row][rhs_col] = rem_budget
         basis[next_row] = m + next_row - 1
@@ -537,7 +546,7 @@ def solve_order_allocation_lp(
 
     if has_lead:
         for j in range(m):
-            tab[next_row][j] = lead_times[j]
+            tab[next_row][j] = step_leads[j]
         tab[next_row][m + next_row - 1] = 1.0
         tab[next_row][rhs_col] = rem_lead_rhs
         basis[next_row] = m + next_row - 1
@@ -548,7 +557,7 @@ def solve_order_allocation_lp(
 
     _run_simplex_tableau(tab, basis, num_rows, obj_row, rhs_col, num_cols)
     if tab[obj_row][rhs_col] < -1e-6:
-        return {"is_feasible": False}
+        return False, []
 
     for r in range(num_rows):
         if basis[r] == a0_col:
@@ -557,10 +566,12 @@ def solve_order_allocation_lp(
                     _pivot_tableau(tab, basis, r, c)
                     break
 
+    max_cc = max(closeness) if closeness else 1.0
+    cc_scale = (1.0 / max_cc) if max_cc > 1e-12 else 1.0
     for c in range(rhs_col + 1):
         tab[obj_row][c] = 0.0
     for j in range(m):
-        tab[obj_row][j] = -closeness[j]
+        tab[obj_row][j] = -closeness[j] * cc_scale
 
     for r in range(num_rows):
         basic_col = basis[r]
@@ -576,24 +587,239 @@ def solve_order_allocation_lp(
         if basis[r] < m:
             shifted_x[basis[r]] = max(0.0, tab[r][rhs_col])
 
-    quantities = [max(min_quantities[i], min(eff_upper[i], min_quantities[i] + shifted_x[i])) for i in range(m)]
-    rounded_q = [round(q, 4) for q in quantities]
-    total_tvp = round(sum(rounded_q[i] * closeness[i] for i in range(m)), 4)
-    total_cost = round(sum(rounded_q[i] * unit_prices[i] for i in range(m)), 2)
-    weighted_lead = round(sum(rounded_q[i] * lead_times[i] for i in range(m)) / total_demand, 2) if any(t > 1e-9 for t in lead_times) else None
-    hhi_raw = sum(((q / total_demand) * 100.0) ** 2 for q in rounded_q if q > 1e-3)
+    return True, [max(min_q[i], min(eff_upper[i], min_q[i] + shifted_x[i])) for i in range(m)]
+
+
+def solve_order_allocation_lp(
+    closeness,
+    unit_prices,
+    lead_times,
+    min_quantities,
+    max_capacities,
+    total_demand,
+    max_share_percent,
+    budget_ceiling=None,
+    max_weighted_lead_time=None,
+    quantity_step=0.01,
+    require_integer=False,
+):
+    """Quantized LP Branch-and-Bound verifier + HHI using exact Decimal arithmetic."""
+    m = len(closeness)
+    step_dec = Decimal("1") if require_integer else Decimal(str(quantity_step))
+    demand_dec = Decimal(str(total_demand))
+    if demand_dec % step_dec != 0:
+        return {"is_feasible": False, "solver_status": "InvalidInput"}
+
+    total_units = int(demand_dec // step_dec)
+    share_pct = Decimal(str(max_share_percent))
+    share_cap = (share_pct / Decimal("100")) * demand_dec
+
+    cc_dec = [Decimal(str(c)) for c in closeness]
+    price_dec = [Decimal(str(p)) for p in unit_prices]
+    lead_dec = [Decimal(str(t)) for t in lead_times]
+    min_dec = [Decimal(str(q)) for q in min_quantities]
+    cap_dec = [Decimal(str(q)) for q in max_capacities]
+    budget_dec = Decimal(str(budget_ceiling)) if budget_ceiling is not None else None
+    max_lead_dec = Decimal(str(max_weighted_lead_time)) if max_weighted_lead_time is not None else None
+
+    eff_cap = [min(cap_dec[i], share_cap) for i in range(m)]
+    lb = [int((min_dec[i] / step_dec).__ceil__()) for i in range(m)]
+    ub = [int((eff_cap[i] / step_dec).__floor__()) for i in range(m)]
+
+    if any(lb[i] > ub[i] for i in range(m)) or sum(lb) > total_units or sum(ub) < total_units:
+        return {"is_feasible": False, "solver_status": "Infeasible"}
+
+    step_prices = [float(price_dec[i] * step_dec) for i in range(m)]
+    step_leads = [float(lead_dec[i] * step_dec) for i in range(m)]
+    lp_budget = (float(budget_dec) + 1e-7) if budget_dec is not None else None
+    lp_lead = (float(max_lead_dec) + 1e-9) if max_lead_dec is not None else None
+
+    def round2(val):
+        return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    def eval_decimal(k_vec):
+        if sum(k_vec) != total_units:
+            return None
+        tvp = Decimal("0")
+        exact_cost = Decimal("0")
+        rounded_cost = Decimal("0")
+        lead_sum = Decimal("0")
+        for i in range(m):
+            q = Decimal(k_vec[i]) * step_dec
+            if q < min_dec[i] or q > eff_cap[i]:
+                return None
+            tvp += q * cc_dec[i]
+            lc = q * price_dec[i]
+            exact_cost += lc
+            rounded_cost += round2(lc)
+            lead_sum += q * lead_dec[i]
+        if budget_dec is not None and (exact_cost > budget_dec or rounded_cost > budget_dec):
+            return None
+        if max_lead_dec is not None and lead_sum > max_lead_dec * demand_dec:
+            return None
+        return tvp, rounded_cost
+
+    best_k = None
+    best_tvp = None
+    best_cost = None
+    best_tvp_double = float("-inf")
+
+    def consider(k_vec):
+        nonlocal best_k, best_tvp, best_cost, best_tvp_double
+        res = eval_decimal(k_vec)
+        if res is None:
+            return
+        tvp, cost = res
+        if best_k is None or tvp > best_tvp or (tvp == best_tvp and cost < best_cost) or (tvp == best_tvp and cost == best_cost and k_vec > best_k):
+            best_k = list(k_vec)
+            best_tvp = tvp
+            best_cost = cost
+            best_tvp_double = float(tvp / step_dec)
+
+    ok_root, q_root = _solve_continuous_lp(closeness, step_prices, step_leads, lb, ub, total_units, lp_budget, lp_lead)
+    if not ok_root:
+        return {"is_feasible": False, "solver_status": "Infeasible"}
+
+    # Primal rounding + repair helper
+    def try_heuristic(step_q, n_lb, n_ub):
+        k0 = [max(n_lb[i], min(n_ub[i], int(math.floor(step_q[i] + 1e-9)))) for i in range(m)]
+        rem = total_units - sum(k0)
+        if rem < 0:
+            return
+        for order in (
+            sorted(range(m), key=lambda i: (step_q[i] - k0[i], cc_dec[i]), reverse=True),
+            sorted(range(m), key=lambda i: (price_dec[i], -cc_dec[i])),
+        ):
+            cand = list(k0)
+            left = rem
+            for i in order:
+                if left == 0:
+                    break
+                add = min(left, n_ub[i] - cand[i])
+                cand[i] += add
+                left -= add
+            if left != 0:
+                continue
+            for _ in range(100):
+                if eval_decimal(cand) is not None:
+                    break
+                cur_exact = sum((Decimal(cand[i]) * step_dec) * price_dec[i] for i in range(m))
+                cur_round = sum(round2((Decimal(cand[i]) * step_dec) * price_dec[i]) for i in range(m))
+                cur_lead = sum((Decimal(cand[i]) * step_dec) * lead_dec[i] for i in range(m))
+                ex_c = max(Decimal("0"), max(cur_exact, cur_round) - budget_dec) if budget_dec is not None else Decimal("0")
+                ex_l = max(Decimal("0"), cur_lead - max_lead_dec * demand_dec) if max_lead_dec is not None else Decimal("0")
+                moved = False
+                best_pair = None
+                for d in range(m):
+                    if cand[d] <= n_lb[d]:
+                        continue
+                    for r in range(m):
+                        if d == r or cand[r] >= n_ub[r]:
+                            continue
+                        cand[d] -= 1
+                        cand[r] += 1
+                        nx_c = max(Decimal("0"), max(
+                            sum((Decimal(cand[i]) * step_dec) * price_dec[i] for i in range(m)),
+                            sum(round2((Decimal(cand[i]) * step_dec) * price_dec[i]) for i in range(m)),
+                        ) - budget_dec) if budget_dec is not None else Decimal("0")
+                        nx_l = max(Decimal("0"), sum((Decimal(cand[i]) * step_dec) * lead_dec[i] for i in range(m)) - max_lead_dec * demand_dec) if max_lead_dec is not None else Decimal("0")
+                        if nx_c < ex_c or (nx_c == ex_c and nx_l < ex_l):
+                            key = (1 if nx_c == 0 and nx_l == 0 else 0, cc_dec[r] - cc_dec[d])
+                            if best_pair is None or key > best_pair[0]:
+                                best_pair = (key, d, r)
+                        cand[d] += 1
+                        cand[r] -= 1
+                if best_pair is None:
+                    break
+                _, d, r = best_pair
+                cand[d] -= 1
+                cand[r] += 1
+            consider(cand)
+
+    try_heuristic(q_root, lb, ub)
+    root_ub = sum(closeness[i] * q_root[i] for i in range(m))
+    heap = [(-root_ub, 0, list(lb), list(ub), q_root)]
+    seq = 1
+    nodes = 0
+    while heap and nodes < 4000:
+        neg_ub, _, n_lb, n_ub, n_q = heapq.heappop(heap)
+        nodes += 1
+        node_ub = -neg_ub
+        if best_k is not None and node_ub < best_tvp_double - 1e-7 * max(1.0, abs(node_ub)):
+            break
+        try_heuristic(n_q, n_lb, n_ub)
+        b_idx = -1
+        best_frac = 1e-6
+        for i in range(m):
+            if n_lb[i] < n_ub[i]:
+                frac = abs(n_q[i] - round(n_q[i]))
+                if frac > best_frac:
+                    best_frac = frac
+                    b_idx = i
+        if b_idx < 0:
+            widest = 0
+            for i in range(m):
+                if n_ub[i] - n_lb[i] > widest:
+                    widest = n_ub[i] - n_lb[i]
+                    b_idx = i
+        if b_idx < 0:
+            consider(n_lb)
+            continue
+        lo, hi = n_lb[b_idx], n_ub[b_idx]
+        raw = n_q[b_idx]
+        if abs(raw - round(raw)) > 1e-7:
+            split = max(lo, min(hi - 1, int(math.floor(raw))))
+        else:
+            split = min(hi - 1, (lo + hi) // 2)
+        for c_lo, c_hi in ((lo, split), (split + 1, hi)):
+            if c_lo > c_hi:
+                continue
+            c_lb = list(n_lb)
+            c_ub = list(n_ub)
+            c_lb[b_idx] = c_lo
+            c_ub[b_idx] = c_hi
+            if sum(c_lb) > total_units or sum(c_ub) < total_units:
+                continue
+            if c_lb == c_ub:
+                consider(c_lb)
+                continue
+            ok_c, q_c = _solve_continuous_lp(closeness, step_prices, step_leads, c_lb, c_ub, total_units, lp_budget, lp_lead)
+            if not ok_c:
+                continue
+            c_ub_val = sum(closeness[i] * q_c[i] for i in range(m))
+            if best_k is not None and c_ub_val < best_tvp_double - 1e-7 * max(1.0, abs(c_ub_val)):
+                continue
+            rounded = [max(c_lb[i], min(c_ub[i], int(round(q_c[i])))) for i in range(m)]
+            if all(abs(q_c[i] - rounded[i]) <= 1e-6 for i in range(m)) and eval_decimal(rounded) is not None:
+                consider(rounded)
+                continue
+            heapq.heappush(heap, (-c_ub_val, seq, c_lb, c_ub, q_c))
+            seq += 1
+
+    if best_k is None:
+        return {"is_feasible": False, "solver_status": "Infeasible" if not heap else "Unresolved"}
+
+    solver_status = "Optimal" if (not heap or (-heap[0][0]) < best_tvp_double - 1e-7 * max(1.0, abs(best_tvp_double))) else "Feasible"
+    q_decs = [Decimal(best_k[i]) * step_dec for i in range(m)]
+    rounded_q = [float(round(q, 2)) for q in q_decs]
+    total_tvp = round(float(sum(q_decs[i] * cc_dec[i] for i in range(m))), 4)
+    total_cost = round(float(sum(round2(q_decs[i] * price_dec[i]) for i in range(m))), 2)
+    weighted_lead = round(float(sum(q_decs[i] * lead_dec[i] for i in range(m)) / demand_dec), 2) if any(t > 1e-9 for t in lead_times) else None
+    hhi_raw = sum(((float(q) / total_demand) * 100.0) ** 2 for q in q_decs if q > 0)
     hhi = round(hhi_raw, 1)
     band = "Diversified" if hhi < 5000.0 else ("Moderate Concentration" if hhi <= 7500.0 else "High Concentration")
 
     return {
         "is_feasible": True,
+        "solver_status": solver_status,
+        "quantity_step": float(step_dec),
         "closeness": closeness,
         "unit_prices": unit_prices,
         "lead_times": lead_times,
         "min_quantities": min_quantities,
         "max_capacities": max_capacities,
         "total_demand": total_demand,
-        "max_share_percent": share_pct,
+        "max_share_percent": float(max_share_percent),
         "budget_ceiling": budget_ceiling,
         "max_weighted_lead_time": max_weighted_lead_time,
         "quantities": rounded_q,
@@ -972,14 +1198,37 @@ def main():
     benchmarks["phase4_order_allocation_lp"] = lp_res
     print(f"Phase 4 Order Allocation LP: Quantities = {lp_res['quantities']}, TVP = {lp_res['total_tvp']}, Cost = {lp_res['total_cost']}, HHI = {lp_res['hhi']}")
 
-    # Save to JSON
-    out_dir = Path("tools/verify")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / "mcdm_benchmarks.json"
-    with open(out_file, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(benchmarks, f, indent=2)
+    # Save or check JSON
+    parser = argparse.ArgumentParser(description="Verify MCDM mathematical benchmarks")
+    parser.add_argument("--output", type=Path, default=None, help="Output JSON path (defaults to tools/verify/mcdm_benchmarks.json when --check is not set)")
+    parser.add_argument("--check", nargs="?", const="tools/verify/mcdm_benchmarks.json", default=None, help="Compare generated benchmarks against baseline JSON without overwriting it")
+    args = parser.parse_args()
 
-    print(f"\n[OK] Benchmarks saved successfully to {out_file}")
+    generated_json = json.dumps(benchmarks, indent=2)
+
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.output, "w", encoding="utf-8", newline="\n") as f:
+            f.write(generated_json)
+        print(f"\n[OK] Benchmarks written to {args.output}")
+    elif args.check is None:
+        out_dir = Path("tools/verify")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / "mcdm_benchmarks.json"
+        with open(out_file, "w", encoding="utf-8", newline="\n") as f:
+            f.write(generated_json)
+        print(f"\n[OK] Benchmarks saved successfully to {out_file}")
+
+    if args.check is not None:
+        baseline_path = Path(args.check)
+        if not baseline_path.exists():
+            print(f"\n[FAIL] Baseline file does not exist: {baseline_path}")
+            sys.exit(1)
+        baseline_obj = json.loads(baseline_path.read_text(encoding="utf-8"))
+        if baseline_obj != benchmarks:
+            print(f"\n[FAIL] Generated benchmarks differ from {baseline_path}")
+            sys.exit(1)
+        print(f"\n[OK] Benchmarks match baseline {baseline_path} exactly.")
 
 
 if __name__ == "__main__":

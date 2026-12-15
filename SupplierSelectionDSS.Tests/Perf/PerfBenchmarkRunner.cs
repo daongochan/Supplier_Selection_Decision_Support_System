@@ -31,19 +31,37 @@ namespace SupplierSelectionDSS.Tests.Perf;
 public class PerfBenchmarkRunner
 {
     private readonly ITestOutputHelper _output;
-    private const string PerfConnectionString =
-        "Server=.;Database=SupplierSelectionDSS_Perf;Trusted_Connection=True;TrustServerCertificate=True;Connect Timeout=3";
 
     public PerfBenchmarkRunner(ITestOutputHelper output)
     {
         _output = output;
     }
 
-    private static bool IsPerfBenchmarkEnabled()
+    private static string ResolvePerfConnectionString()
     {
-        var flag = Environment.GetEnvironmentVariable("DSS_RUN_PERF");
-        return string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+        var explicitConn = Environment.GetEnvironmentVariable("DSS_PERF_CONNECTION_STRING");
+        if (!string.IsNullOrWhiteSpace(explicitConn))
+        {
+            return explicitConn;
+        }
+
+        var server = Environment.GetEnvironmentVariable("DSS_TEST_SQL_SERVER");
+        if (string.IsNullOrWhiteSpace(server))
+        {
+            var baseConn = Environment.GetEnvironmentVariable("DSS_TEST_CONNECTION_STRING");
+            if (!string.IsNullOrWhiteSpace(baseConn))
+            {
+                var builder = new SqlConnectionStringBuilder(baseConn)
+                {
+                    InitialCatalog = "SupplierSelectionDSS_Perf",
+                    ConnectTimeout = 10
+                };
+                return builder.ConnectionString;
+            }
+            server = ".";
+        }
+
+        return $"Server={server};Database=SupplierSelectionDSS_Perf;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True;Connect Timeout=10";
     }
 
     private static bool ShouldWritePerfFiles()
@@ -53,20 +71,42 @@ public class PerfBenchmarkRunner
             || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsPerfDbAvailable()
+    private static (bool Ready, int CompletedBatchId, int EvaluatingBatchId, string Summary) InspectPerfDatabase(string connStr)
     {
         try
         {
-            using var conn = new SqlConnection(PerfConnectionString);
+            using var conn = new SqlConnection(connStr);
             conn.Open();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT COUNT(*) FROM EvaluationBatches";
-            var count = (int)(cmd.ExecuteScalar() ?? 0);
-            return count > 0;
+            cmd.CommandTimeout = 15;
+            cmd.CommandText = @"
+                SELECT
+                    (SELECT COUNT(*) FROM Suppliers) AS Suppliers,
+                    (SELECT COUNT(*) FROM EvaluationBatches) AS Batches,
+                    (SELECT COUNT(*) FROM AuditLogs) AS AuditLogs,
+                    (SELECT COUNT(*) FROM BatchRoundSnapshots WHERE SnapshotType = N'FinalApproval') AS Snapshots,
+                    ISNULL((SELECT TOP 1 BatchId FROM EvaluationBatches WHERE Status = N'Completed' ORDER BY BatchId), 0) AS CompletedBatchId,
+                    ISNULL((SELECT TOP 1 BatchId FROM EvaluationBatches WHERE Status = N'Evaluating' ORDER BY BatchId), 0) AS EvaluatingBatchId;";
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read())
+            {
+                return (false, 0, 0, "Empty reader.");
+            }
+
+            var suppliers = reader.GetInt32(0);
+            var batches = reader.GetInt32(1);
+            var auditLogs = reader.GetInt32(2);
+            var snapshots = reader.GetInt32(3);
+            var completedBatchId = reader.GetInt32(4);
+            var evaluatingBatchId = reader.GetInt32(5);
+
+            var summary = $"Suppliers={suppliers}, Batches={batches}, AuditLogs={auditLogs}, FinalSnapshots={snapshots}, CompletedBatchId={completedBatchId}, EvaluatingBatchId={evaluatingBatchId}";
+            var ready = suppliers >= 200 && batches >= 40 && auditLogs >= 30000 && snapshots >= 15 && completedBatchId > 0;
+            return (ready, completedBatchId, evaluatingBatchId, summary);
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
+            return (false, 0, 0, $"SQL error: {ex.Message}");
         }
     }
 
@@ -107,52 +147,49 @@ public class PerfBenchmarkRunner
         Assert.Equal(42.0, CalculatePercentile(new[] { 42.0 }, 0.95), 4);
     }
 
-    [Fact]
+    [PerfFact]
     [Trait("Category", "Performance")]
     public async Task RunBaselineBenchmark_OnPerfDatabase()
     {
-        if (!IsPerfBenchmarkEnabled())
+        var connStr = ResolvePerfConnectionString();
+        var probe = InspectPerfDatabase(connStr);
+        if (!probe.Ready)
         {
-            _output.WriteLine("Perf benchmark execution is disabled by default during unit tests. Set DSS_RUN_PERF=1 to run against SupplierSelectionDSS_Perf.");
-            return;
+            throw new InvalidOperationException($"Perf database is unavailable or under-seeded ({probe.Summary}). Run tools/perf/setup_perf_db.py first.");
         }
 
-        if (!IsPerfDbAvailable())
-        {
-            throw new InvalidOperationException("DSS_RUN_PERF=1 was specified, but database SupplierSelectionDSS_Perf is unavailable or empty.");
-        }
-
-        var results = await ExecuteBenchmarkSuiteAsync("BASELINE", "baseline_results.json");
+        var results = await ExecuteBenchmarkSuiteAsync("MEASUREMENT-RUN-1", "baseline_results.json", connStr, probe.CompletedBatchId, probe.Summary);
         Assert.Equal(8, results.Count);
     }
 
-    [Fact]
+    [PerfFact]
     [Trait("Category", "Performance")]
     public async Task RunPostOptimizationBenchmark_OnPerfDatabase()
     {
-        if (!IsPerfBenchmarkEnabled())
+        var connStr = ResolvePerfConnectionString();
+        var probe = InspectPerfDatabase(connStr);
+        if (!probe.Ready)
         {
-            _output.WriteLine("Perf benchmark execution is disabled by default during unit tests. Set DSS_RUN_PERF=1 to run against SupplierSelectionDSS_Perf.");
-            return;
+            throw new InvalidOperationException($"Perf database is unavailable or under-seeded ({probe.Summary}). Run tools/perf/setup_perf_db.py first.");
         }
 
-        if (!IsPerfDbAvailable())
-        {
-            throw new InvalidOperationException("DSS_RUN_PERF=1 was specified, but database SupplierSelectionDSS_Perf is unavailable or empty.");
-        }
-
-        var results = await ExecuteBenchmarkSuiteAsync("POST-OPTIMIZATION", "post_results.json");
+        var results = await ExecuteBenchmarkSuiteAsync("MEASUREMENT-RUN-2", "post_results.json", connStr, probe.CompletedBatchId, probe.Summary);
         Assert.Equal(8, results.Count);
     }
 
-    private async Task<List<BenchmarkResultDto>> ExecuteBenchmarkSuiteAsync(string label, string outputFileName)
+    private async Task<List<BenchmarkResultDto>> ExecuteBenchmarkSuiteAsync(
+        string label,
+        string outputFileName,
+        string perfConnStr,
+        int completedBatchId,
+        string datasetSummary)
     {
         _output.WriteLine("================================================================================");
-        _output.WriteLine($"STARTING {label} BENCHMARK ON SupplierSelectionDSS_Perf");
+        _output.WriteLine($"STARTING {label} BENCHMARK ({datasetSummary})");
         _output.WriteLine("================================================================================");
 
         var interceptor = new CommandCountingInterceptor();
-        using var factory = new PerfTestWebApplicationFactory(interceptor, PerfConnectionString);
+        using var factory = new PerfTestWebApplicationFactory(interceptor, perfConnStr);
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false
@@ -163,11 +200,11 @@ public class PerfBenchmarkRunner
         {
             ("Dashboard", "/Dashboard"),
             ("Batch List", "/EvaluationBatch/Index"),
-            ("Score Entry (Batch 1)", "/Evaluation/Index?batchId=1"),
-            ("AHP Comparison Matrix (Batch 1)", "/EvaluationBatch/1/AHP"),
-            ("TOPSIS Ranking (Batch 1)", "/EvaluationBatch/1/TOPSIS"),
-            ("Decision Result (Batch 1)", "/EvaluationBatch/1/Result"),
-            ("Report History (Batch 1)", "/EvaluationBatch/1/Report"),
+            ($"Score Entry (Batch {completedBatchId})", $"/Evaluation/Index?batchId={completedBatchId}"),
+            ($"AHP Comparison Matrix (Batch {completedBatchId})", $"/EvaluationBatch/{completedBatchId}/AHP"),
+            ($"TOPSIS Ranking (Batch {completedBatchId})", $"/EvaluationBatch/{completedBatchId}/TOPSIS"),
+            ($"Decision Result (Batch {completedBatchId})", $"/EvaluationBatch/{completedBatchId}/Result"),
+            ($"Report History (Batch {completedBatchId})", $"/EvaluationBatch/{completedBatchId}/Report"),
             ("Audit Log", "/AuditLog/Index")
         };
 
@@ -346,6 +383,7 @@ public class PerfTestWebApplicationFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
+        builder.ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning));
 
         builder.ConfigureServices(services =>
         {

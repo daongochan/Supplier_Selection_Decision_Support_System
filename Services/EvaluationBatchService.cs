@@ -15,16 +15,19 @@ public class EvaluationBatchService
 {
     private readonly ApplicationDbContext _context;
     private readonly IWebhookDispatcher? _webhookDispatcher;
+    private readonly IWebhookOutboxService? _webhookOutbox;
     private readonly ILogger<EvaluationBatchService> _logger;
 
     public EvaluationBatchService(
         ApplicationDbContext context,
         ILogger<EvaluationBatchService>? logger = null,
-        IWebhookDispatcher? webhookDispatcher = null)
+        IWebhookDispatcher? webhookDispatcher = null,
+        IWebhookOutboxService? webhookOutbox = null)
     {
         _context = context;
         _logger = logger ?? NullLogger<EvaluationBatchService>.Instance;
         _webhookDispatcher = webhookDispatcher;
+        _webhookOutbox = webhookOutbox;
     }
 
 
@@ -976,14 +979,49 @@ public class EvaluationBatchService
                 effectiveStartDate;
         }
 
+        var startedAtUtc = DateTime.UtcNow;
+        var isRelational = _context.Database.IsRelational();
+        var strategy = _context.Database.CreateExecutionStrategy();
+
         try
         {
-            await BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync(
-                _context,
-                batch,
-                expectedRowVersion,
-                newStatus: BatchStatus.Evaluating);
-            await _context.SaveChangesAsync();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = isRelational
+                    ? await _context.Database.BeginTransactionAsync()
+                    : null;
+                try
+                {
+                    await BatchConcurrencyHelper.BumpAndVerifyBatchVersionAsync(
+                        _context,
+                        batch,
+                        expectedRowVersion,
+                        newStatus: BatchStatus.Evaluating);
+
+                    if (_webhookOutbox != null)
+                    {
+                        await _webhookOutbox.StageInCurrentTransactionAsync(
+                            "batch.started",
+                            $"batch:{batch.BatchId}:started:{batch.StartDate:yyyyMMdd}",
+                            new { batch.BatchId, batch.BatchCode, batch.BatchName, startedAtUtc },
+                            startedAtUtc);
+                    }
+
+                    await _context.SaveChangesAsync();
+                    if (transaction != null)
+                    {
+                        await transaction.CommitAsync();
+                    }
+                }
+                catch
+                {
+                    if (transaction != null)
+                    {
+                        await transaction.RollbackAsync();
+                    }
+                    throw;
+                }
+            });
         }
         catch (DbUpdateConcurrencyException ex)
         {
@@ -996,7 +1034,7 @@ public class EvaluationBatchService
             batch.BatchCode,
             batch.BatchId);
 
-        if (_webhookDispatcher != null)
+        if (_webhookOutbox == null && _webhookDispatcher != null)
         {
             await _webhookDispatcher.DispatchAsync(
                 "batch.started",
@@ -1112,6 +1150,14 @@ public class EvaluationBatchService
 
             .Include(
                 x =>
+                    x.AhpevaluatorAssignments)
+
+            .Include(
+                x =>
+                    x.AhpevaluatorComparisons)
+
+            .Include(
+                x =>
                     x.Ahpresult)
 
             .Include(
@@ -1125,6 +1171,10 @@ public class EvaluationBatchService
             .Include(
                 x =>
                     x.Approvals)
+
+            .Include(
+                x =>
+                    x.BatchRoundSnapshots)
 
             .FirstOrDefaultAsync(
                 x =>

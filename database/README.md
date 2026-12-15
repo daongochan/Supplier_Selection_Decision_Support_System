@@ -7,9 +7,10 @@ Tài liệu này hướng dẫn quản lý, khởi tạo mới và nâng cấp c
 ## 1. Nguồn Chuẩn (Single Source of Truth)
 
 Theo quy ước tại [AGENTS.md](../AGENTS.md):
-- **Cấu trúc CSDL (Schema):** `database/01_schema.sql` là nguồn sự thật duy nhất cho định nghĩa schema (21 bảng, 9 triggers, 2 views, 24 indexes).
+- **Cấu trúc CSDL (Schema):** `database/01_schema.sql` là nguồn sự thật duy nhất cho định nghĩa schema (**26 bảng, 2 views, 12 triggers, 27 indexes `IX_%`**).
 - **Dữ liệu khởi tạo phát triển (Development Seed):** `database/02_seed.sql` là nguồn sự thật duy nhất cho dữ liệu mẫu dev/demo (băm BCrypt cost 11).
 - **Vá cấu trúc tăng dần (Incremental Patches):** Thư mục `database/patches/` chứa các bản vá idempotent để nâng cấp database đang vận hành mà không làm mất dữ liệu.
+- **Lưu ý thư mục ngoài Git (`SupplierSelectionDSS_SQL`):** Bản `SupplierSelectionDSS_SQL` nằm bên ngoài kho Git chỉ là bản lưu trữ lịch sử (`17` bảng), **không dùng để cài mới hay nâng cấp**; không tự ý xóa cho đến khi chủ dự án xác nhận lưu trữ.
 
 ---
 
@@ -53,7 +54,7 @@ sqlcmd -S . -E -C -b -i database/02_seed.sql
 Runner `database/scripts/Run_Production.sql` thực hiện quy trình provisioning tự động gồm 10 bước có kiểm soát ngữ cảnh nghiêm ngặt:
 - Chuyển rõ ràng sang database đích `USE [$(DatabaseName)]` và xác thực `DB_NAME()` trước mọi câu lệnh DDL.
 - Dừng ngay lập tức nếu database đã tồn tại (từ chối fresh provisioning trên database hiện hữu để bảo vệ dữ liệu).
-- Tự động kiểm tra tính toàn vẹn ở bước cuối (`10_Verify_Database.sql`): xác minh 21 bảng, 9 triggers, 2 views, 24 user indexes (`is_ms_shipped = 0`), và 0 tài khoản demo.
+- Tự động kiểm tra tính toàn vẹn ở bước cuối (`10_Verify_Database.sql`): xác minh **26 bảng, 12 triggers, 2 views, 27 user indexes (`is_ms_shipped = 0`)**, và 0 tài khoản demo.
 
 **Yêu cầu thực thi:**
 1. Chuyển thư mục làm việc vào `database/scripts` (bắt buộc vì SQLCMD `:r` sử dụng đường dẫn tương đối):
@@ -74,7 +75,7 @@ Runner `database/scripts/Run_Production.sql` thực hiện quy trình provisioni
 
 3. **Kiểm thử tự động cho Production Runner:**
    Script `tools/verify/test_production_runner.py` kiểm chứng toàn diện 6 kịch bản bắt buộc trên SQL Server tạm:
-   - **Kịch bản a:** Khởi tạo sạch tạo đúng 21 bảng, 9 triggers, 2 views, 24 indexes, recovery model `FULL`.
+   - **Kịch bản a:** Khởi tạo sạch tạo đúng 26 bảng, 12 triggers, 2 views, 27 indexes `IX_%`, recovery model `FULL`.
    - **Kịch bản b:** Không có bất kỳ đối tượng nghiệp vụ nào bị tạo nhầm trong `master`, `model`, hoặc `msdb`.
    - **Kịch bản c:** Chạy lại trên database đã tồn tại bị từ chối với exit code khác 0; cấu hình và dữ liệu DB không đổi.
    - **Kịch bản d:** Lỗi tại một module dừng ngay lập tức, không bao giờ in thông báo thành công.
@@ -100,13 +101,16 @@ Khi nâng cấp ứng dụng trên database đã chứa dữ liệu nghiệp v�
 | 2 | [20261022_round3_indexes_and_snapshots.sql](patches/20261022_round3_indexes_and_snapshots.sql) | Tạo bảng `BatchRoundSnapshots` và 4 chỉ mục tối ưu (`IX_EvaluationBatches_CreatedAt`, `IX_Reports_BatchID_GeneratedAt`, `IX_Approvals_BatchID_ApprovalDate`, `IX_AuditLogs_ActionTime`). | Đã áp dụng bản vá 1. Tự kiểm tra qua `sys.tables` và `sys.indexes`. |
 | 3 | [20261208_phase2_group_ahp.sql](patches/20261208_phase2_group_ahp.sql) | Tạo bảng `AHPEvaluatorAssignments`, `AHPEvaluatorComparisons`, trigger `TR_AHPEvaluatorComparisons_ValidateCriteria`, và 2 chỉ mục (`IX_AHPEvaluator_Batch`, `IX_AHPEvalComp_Batch_User`) cho Multi-Expert Group AHP (AIJ). | Đã áp dụng bản vá 1–2. Tự kiểm tra qua `sys.tables`, `sys.triggers`, `sys.indexes`. |
 | 4 | [20261215_phase4_post_contract_reviews.sql](patches/20261215_phase4_post_contract_reviews.sql) | Tạo bảng `PostContractReviews`, chỉ mục `IX_PostContractReviews_Supplier_Date`, và trigger `TR_PostContractReviews_ValidateCompletedBatch` cho phản hồi KPI sau hợp đồng. | Đã áp dụng bản vá 1–3. Tự kiểm tra qua `sys.tables`, `sys.triggers`, `sys.indexes`. |
+| 5 | [20261216_phase5_integrity_and_enterprise_readiness.sql](patches/20261216_phase5_integrity_and_enterprise_readiness.sql) | Bổ sung 5 bảng (`ContractAwardDeliveries`, `WebhookOutboxMessages`, `IntegrationApiClients`, `AuthLoginAttempts`, `DataProtectionKeys`), cột truy vết `InputFingerprint`/`SchemaVersion`/`DeliveryID`/`ClientRequestId`/`IsVerified`, và 3 triggers mới (chặn nhầm đích via `ExpectedDatabase` & chữ ký bảng DSS). | **Bắt buộc** truyền `-d <TargetDb> -v ExpectedDatabase=<TargetDb>` và sao lưu (`BACKUP WITH CHECKSUM`) trước khi chạy. Kiểm chứng qua `tools/verify/test_upgrade_patch.py`. |
 
-**Lệnh áp dụng bản vá:**
+**Lệnh áp dụng bản vá (bắt buộc chỉ rõ `-d <TargetDb>`):**
 ```powershell
-sqlcmd -S . -E -C -b -i database/patches/20261022_add_rowversion.sql
-sqlcmd -S . -E -C -b -i database/patches/20261022_round3_indexes_and_snapshots.sql
-sqlcmd -S . -E -C -b -i database/patches/20261208_phase2_group_ahp.sql
-sqlcmd -S . -E -C -b -i database/patches/20261215_phase4_post_contract_reviews.sql
+$TargetDb = "SupplierSelectionDSS"
+sqlcmd -S . -E -C -b -d $TargetDb -i database/patches/20261022_add_rowversion.sql
+sqlcmd -S . -E -C -b -d $TargetDb -i database/patches/20261022_round3_indexes_and_snapshots.sql
+sqlcmd -S . -E -C -b -d $TargetDb -i database/patches/20261208_phase2_group_ahp.sql
+sqlcmd -S . -E -C -b -d $TargetDb -i database/patches/20261215_phase4_post_contract_reviews.sql
+sqlcmd -S . -E -C -b -d $TargetDb -v ExpectedDatabase=$TargetDb -i database/patches/20261216_phase5_integrity_and_enterprise_readiness.sql
 ```
 
 Các bản vá đều có tính chất **idempotent** (an toàn khi chạy lại nhiều lần, không làm mất bản ghi hiện có).
