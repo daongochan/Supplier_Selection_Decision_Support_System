@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using SupplierSelectionDSS.Constants;
 using SupplierSelectionDSS.Data;
@@ -14,14 +16,19 @@ public class DashboardService
 {
     private readonly ApplicationDbContext _context;
     private readonly IMemoryCache? _cache;
+    private readonly IDistributedCache? _distributedCache;
 
     private const string SystemKpisCacheKey = "Dashboard_SystemKpis_v1";
     private static readonly TimeSpan CacheDuration = TimeSpan.FromSeconds(30);
 
-    public DashboardService(ApplicationDbContext context, IMemoryCache? cache = null)
+    public DashboardService(
+        ApplicationDbContext context,
+        IMemoryCache? cache = null,
+        IDistributedCache? distributedCache = null)
     {
         _context = context;
         _cache = cache;
+        _distributedCache = distributedCache;
     }
 
     public async Task<DashboardViewModel> GetDashboardAsync(int? batchId = null)
@@ -443,6 +450,26 @@ public class DashboardService
 
     private async Task<DashboardKpisCache> GetSystemKpisAsync()
     {
+        if (_distributedCache != null)
+        {
+            try
+            {
+                var cachedJson = await _distributedCache.GetStringAsync(SystemKpisCacheKey);
+                if (!string.IsNullOrWhiteSpace(cachedJson))
+                {
+                    var distCached = JsonSerializer.Deserialize<DashboardKpisCache>(cachedJson);
+                    if (distCached != null)
+                    {
+                        return distCached;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore corrupt distributed cache payload and recompute
+            }
+        }
+
         if (_cache != null && _cache.TryGetValue(SystemKpisCacheKey, out DashboardKpisCache? cached) && cached != null)
         {
             return cached;
@@ -592,6 +619,17 @@ public class DashboardService
             batchStatusDistribution,
             supplierStatusDistribution,
             evaluationTrend);
+
+        if (_distributedCache != null)
+        {
+            await _distributedCache.SetStringAsync(
+                SystemKpisCacheKey,
+                JsonSerializer.Serialize(kpiResult),
+                new DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = CacheDuration
+                });
+        }
 
         var cacheOptions = new MemoryCacheEntryOptions
         {

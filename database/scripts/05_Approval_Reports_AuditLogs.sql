@@ -64,3 +64,28 @@ CREATE TABLE BatchRoundSnapshots (
     CONSTRAINT FK_BatchRoundSnapshots_User FOREIGN KEY (CreatedBy) REFERENCES Users(UserID)
 );
 GO
+
+-- 5.5. Đánh giá hiệu suất thực hiện hợp đồng sau phê duyệt (Post-Contract Performance Feedback)
+CREATE TABLE PostContractReviews (
+    ReviewID                   INT IDENTITY(1,1) NOT NULL,
+    BatchID                    INT            NOT NULL,
+    SupplierID                 INT            NOT NULL,
+    ReviewedBy                 INT            NULL,
+    OnTimeDeliveryRate         DECIMAL(5,2)   NOT NULL,
+    QualityAcceptanceRate      DECIMAL(5,2)   NOT NULL,
+    PriceComplianceRate        DECIMAL(5,2)   NOT NULL,
+    ServiceResponsivenessScore DECIMAL(4,2)   NOT NULL,
+    OverallKpiScore            DECIMAL(5,2)   NOT NULL,
+    ReviewNotes                NVARCHAR(500)  NULL,
+    ReviewedAt                 DATETIME2      NOT NULL CONSTRAINT DF_PostContract_ReviewedAt DEFAULT (SYSDATETIME()),
+    CONSTRAINT PK_PostContractReviews PRIMARY KEY (ReviewID),
+    CONSTRAINT FK_PostContractReviews_Batch    FOREIGN KEY (BatchID)    REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_PostContractReviews_Supplier FOREIGN KEY (SupplierID) REFERENCES Suppliers(SupplierID),
+    CONSTRAINT FK_PostContractReviews_User     FOREIGN KEY (ReviewedBy) REFERENCES Users(UserID),
+    CONSTRAINT CK_PostContract_OTD     CHECK (OnTimeDeliveryRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Quality CHECK (QualityAcceptanceRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Price   CHECK (PriceComplianceRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Service CHECK (ServiceResponsivenessScore BETWEEN 0 AND 10),
+    CONSTRAINT CK_PostContract_Overall CHECK (OverallKpiScore BETWEEN 0 AND 100)
+);
+GO

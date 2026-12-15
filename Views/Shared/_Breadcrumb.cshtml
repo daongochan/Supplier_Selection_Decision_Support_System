@@ -11,19 +11,19 @@
 
     var controllerNames = new Dictionary<string, (string Name, string Action, string Controller)>
     {
-        { "Dashboard", ("Dashboard", "Index", "Dashboard") },
+        { "Dashboard", (DssUiLocalizer.T(Context, "Dashboard"), "Index", "Dashboard") },
         { "Account", ("Account", "Index", "Dashboard") },
-        { "Supplier", ("Suppliers", "Index", "Supplier") },
-        { "ProductGroup", ("Product Groups", "Index", "ProductGroup") },
-        { "Criteria", ("Evaluation Criteria", "Index", "Criteria") },
-        { "EvaluationBatch", ("Evaluation Batches", "Index", "EvaluationBatch") },
-        { "Evaluation", ("Supplier Scoring", "Index", "EvaluationBatch") },
-        { "AHP", ("AHP Weights", "Index", "EvaluationBatch") },
-        { "TOPSIS", ("TOPSIS Ranking", "Index", "EvaluationBatch") },
-        { "DecisionResult", ("Approval & Decision", "Index", "EvaluationBatch") },
-        { "Report", ("DSS Report", "Index", "EvaluationBatch") },
-        { "User", ("Users", "Index", "User") },
-        { "AuditLog", ("Audit Logs", "Index", "AuditLog") },
+        { "Supplier", (DssUiLocalizer.T(Context, "Suppliers"), "Index", "Supplier") },
+        { "ProductGroup", (DssUiLocalizer.T(Context, "Product Groups"), "Index", "ProductGroup") },
+        { "Criteria", (DssUiLocalizer.T(Context, "Evaluation Criteria"), "Index", "Criteria") },
+        { "EvaluationBatch", (DssUiLocalizer.T(Context, "Evaluation Batches"), "Index", "EvaluationBatch") },
+        { "Evaluation", (DssUiLocalizer.T(Context, "Supplier Scoring"), "Index", "EvaluationBatch") },
+        { "AHP", (DssUiLocalizer.T(Context, "AHP Weights"), "Index", "EvaluationBatch") },
+        { "TOPSIS", (DssUiLocalizer.T(Context, "TOPSIS Ranking"), "Index", "EvaluationBatch") },
+        { "DecisionResult", (DssUiLocalizer.T(Context, "Approval & Decision"), "Index", "EvaluationBatch") },
+        { "Report", (DssUiLocalizer.T(Context, "DSS Report"), "Index", "EvaluationBatch") },
+        { "User", (DssUiLocalizer.T(Context, "Users"), "Index", "User") },
+        { "AuditLog", (DssUiLocalizer.T(Context, "Audit Logs"), "Index", "AuditLog") },
     };
 
     var currentControllerInfo = controller != null && controllerNames.ContainsKey(controller) 
@@ -39,7 +39,7 @@
         <div class="dss-breadcrumb-trail">
             <a asp-controller="Dashboard" asp-action="Index" class="dss-breadcrumb-link">
                 <i class="bi bi-house-door"></i>
-                <span>Home</span>
+                <span>@DssUiLocalizer.T(Context, "Home")</span>
             </a>
 
             @if (string.Equals(action, "Index", StringComparison.OrdinalIgnoreCase))

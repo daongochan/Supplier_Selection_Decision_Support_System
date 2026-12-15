@@ -18,17 +18,17 @@ PRINT N'---------------------------------------------------------------------';
 PRINT N'VERIFYING DATABASE OBJECTS IN [$(DatabaseName)]...';
 PRINT N'---------------------------------------------------------------------';
 
--- 1. Assert table count = 20
+-- 1. Assert table count = 21
 DECLARE @TableCount INT;
 SELECT @TableCount = COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = N'BASE TABLE';
-IF @TableCount <> 20
+IF @TableCount <> 21
 BEGIN
-    RAISERROR(N'VERIFICATION FAILED: Expected 20 base tables, found %d.', 16, 1, @TableCount);
+    RAISERROR(N'VERIFICATION FAILED: Expected 21 base tables, found %d.', 16, 1, @TableCount);
     SET NOEXEC ON;
 END
 ELSE
 BEGIN
-    PRINT N'[OK] Base tables verified: 20 tables present.';
+    PRINT N'[OK] Base tables verified: 21 tables present.';
 END
 GO
 
@@ -46,21 +46,21 @@ BEGIN
 END
 GO
 
--- 3. Assert trigger count = 8
+-- 3. Assert trigger count = 9
 DECLARE @TriggerCount INT;
 SELECT @TriggerCount = COUNT(*) FROM sys.triggers WHERE parent_class_desc = N'OBJECT_OR_COLUMN';
-IF @TriggerCount <> 8
+IF @TriggerCount <> 9
 BEGIN
-    RAISERROR(N'VERIFICATION FAILED: Expected 8 triggers, found %d.', 16, 1, @TriggerCount);
+    RAISERROR(N'VERIFICATION FAILED: Expected 9 triggers, found %d.', 16, 1, @TriggerCount);
     SET NOEXEC ON;
 END
 ELSE
 BEGIN
-    PRINT N'[OK] Triggers verified: 8 business triggers present.';
+    PRINT N'[OK] Triggers verified: 9 business triggers present.';
 END
 GO
 
--- 4. Assert index count = 23 (non-PK, non-UQ custom user-table indexes)
+-- 4. Assert index count = 24 (non-PK, non-UQ custom user-table indexes)
 DECLARE @IndexCount INT;
 SELECT @IndexCount = COUNT(*)
 FROM sys.indexes i
@@ -69,14 +69,14 @@ WHERE t.is_ms_shipped = 0
   AND i.is_primary_key = 0
   AND i.is_unique_constraint = 0
   AND i.name LIKE 'IX_%';
-IF @IndexCount <> 23
+IF @IndexCount <> 24
 BEGIN
-    RAISERROR(N'VERIFICATION FAILED: Expected 23 custom performance indexes, found %d.', 16, 1, @IndexCount);
+    RAISERROR(N'VERIFICATION FAILED: Expected 24 custom performance indexes, found %d.', 16, 1, @IndexCount);
     SET NOEXEC ON;
 END
 ELSE
 BEGIN
-    PRINT N'[OK] Performance indexes verified: 23 indexes present.';
+    PRINT N'[OK] Performance indexes verified: 24 indexes present.';
 END
 GO
 

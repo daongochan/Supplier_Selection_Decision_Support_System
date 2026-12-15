@@ -9,8 +9,7 @@
      aria-modal="true"
      aria-labelledby="dssConfirmTitle"
      aria-describedby="dssConfirmMessage"
-     style="display:none;"
-     onclick="if (event.target === this) DSS.handleBackdropClick();">
+     style="display:none;">
 
     <div class="dss-modal-box">
 
@@ -29,7 +28,6 @@
             <button type="button"
                     class="dss-modal-close"
                     id="dssConfirmCloseBtn"
-                    onclick="DSS.closeConfirmModal()"
                     aria-label="Close">
                 <i class="bi bi-x-lg"></i>
             </button>
@@ -65,8 +63,7 @@
             <div class="dss-modal-actions">
                 <button type="button"
                         id="dssConfirmCancelBtn"
-                        class="dss-modal-btn dss-modal-btn-cancel"
-                        onclick="DSS.closeConfirmModal()">Cancel</button>
+                        class="dss-modal-btn dss-modal-btn-cancel">Cancel</button>
                 <button type="button"
                         id="dssConfirmSubmitBtn"
                         class="dss-modal-btn dss-modal-btn-confirm btn-primary">

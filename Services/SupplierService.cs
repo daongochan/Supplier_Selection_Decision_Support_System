@@ -830,6 +830,19 @@ public class SupplierService
                 .ToList()
         };
 
+        var postContractList = await new PostContractReviewService(_context)
+            .GetReviewsForSupplierAsync(supplierId);
+        scorecard.PostContractSchemaAvailable = postContractList.SchemaAvailable;
+        scorecard.PostContractReviews = postContractList.Items;
+        scorecard.PostContractReviewCount = postContractList.Items.Count;
+        if (postContractList.Items.Count > 0)
+        {
+            scorecard.AveragePostContractKpi = Math.Round(postContractList.Items.Average(r => r.OverallKpiScore), 2);
+            scorecard.AverageOnTimeDeliveryRate = Math.Round(postContractList.Items.Average(r => r.OnTimeDeliveryRate), 1);
+            scorecard.AverageQualityAcceptanceRate = Math.Round(postContractList.Items.Average(r => r.QualityAcceptanceRate), 1);
+            scorecard.AveragePriceComplianceRate = Math.Round(postContractList.Items.Average(r => r.PriceComplianceRate), 1);
+        }
+
         _riskScoringService.EvaluateRisk(scorecard);
         return scorecard;
     }

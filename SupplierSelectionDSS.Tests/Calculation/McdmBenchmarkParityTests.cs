@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
+using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Services;
 using Xunit;
 
@@ -355,5 +356,62 @@ public class McdmBenchmarkParityTests
         highActual.OlsSlope!.Value.Should().BeApproximately(highBm.GetProperty("ols_slope").GetDouble(), 1e-6);
         highActual.PredictedNext!.Value.Should().BeApproximately(highBm.GetProperty("predicted_next").GetDouble(), 1e-6);
         highActual.StdDev!.Value.Should().BeApproximately(highBm.GetProperty("std_dev").GetDouble(), 1e-6);
+    }
+
+    [Fact]
+    public void Phase4OrderAllocationLp_ConstrainedSimplexAndHhi_MatchPythonVerifier()
+    {
+        var root = LoadBenchmarkRoot();
+        var bm = root.GetProperty("phase4_order_allocation_lp");
+
+        var closeness = bm.GetProperty("closeness").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var prices = bm.GetProperty("unit_prices").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var leads = bm.GetProperty("lead_times").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var mins = bm.GetProperty("min_quantities").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var caps = bm.GetProperty("max_capacities").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var totalDemand = bm.GetProperty("total_demand").GetDouble();
+        var maxSharePct = bm.GetProperty("max_share_percent").GetDouble();
+        var budget = bm.GetProperty("budget_ceiling").GetDouble();
+        var maxLead = bm.GetProperty("max_weighted_lead_time").GetDouble();
+
+        var request = new OrderAllocationRequest
+        {
+            TotalDemand = totalDemand,
+            MaxSupplierSharePercent = maxSharePct,
+            BudgetCeiling = budget,
+            MaxWeightedLeadTime = maxLead,
+            Suppliers = closeness.Select((c, i) => new OrderAllocationSupplierInput
+            {
+                SupplierId = i + 1,
+                SupplierCode = $"SUP-0{i + 1}",
+                SupplierName = $"Supplier {i + 1}",
+                RankNo = i + 1,
+                ClosenessCoefficient = c,
+                UnitPrice = prices[i],
+                LeadTimeDays = leads[i],
+                MinQuantity = mins[i],
+                MaxCapacity = caps[i]
+            }).ToList()
+        };
+
+        var solver = new OrderAllocationService();
+        var actual = solver.Solve(request);
+
+        actual.IsFeasible.Should().Be(bm.GetProperty("is_feasible").GetBoolean());
+        var expectedQ = bm.GetProperty("quantities").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var expectedShares = bm.GetProperty("shares_percent").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+
+        actual.Allocations.Count.Should().Be(expectedQ.Length);
+        for (var i = 0; i < expectedQ.Length; i++)
+        {
+            actual.Allocations[i].AllocatedQuantity.Should().BeApproximately(Math.Round(expectedQ[i], 2), 1e-2);
+            actual.Allocations[i].AllocatedSharePercent.Should().BeApproximately(expectedShares[i], 1e-2);
+        }
+
+        actual.TotalValueOfPurchasing.Should().BeApproximately(bm.GetProperty("total_tvp").GetDouble(), 1e-3);
+        actual.TotalProcurementCost.Should().BeApproximately(bm.GetProperty("total_cost").GetDouble(), 1e-1);
+        actual.WeightedAverageLeadTime!.Value.Should().BeApproximately(bm.GetProperty("weighted_lead_time").GetDouble(), 1e-2);
+        actual.HerfindahlHirschmanIndex.Should().BeApproximately(bm.GetProperty("hhi").GetDouble(), 0.2);
+        actual.ConcentrationBand.Should().Be(bm.GetProperty("concentration_band").GetString());
     }
 }

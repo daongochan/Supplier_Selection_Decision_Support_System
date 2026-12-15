@@ -429,6 +429,31 @@ CREATE TABLE BatchRoundSnapshots (
 );
 GO
 
+-- 5.5. Đánh giá hiệu suất thực hiện hợp đồng sau phê duyệt (Post-Contract Performance Feedback)
+CREATE TABLE PostContractReviews (
+    ReviewID                   INT IDENTITY(1,1) NOT NULL,
+    BatchID                    INT            NOT NULL,
+    SupplierID                 INT            NOT NULL,
+    ReviewedBy                 INT            NULL,
+    OnTimeDeliveryRate         DECIMAL(5,2)   NOT NULL,
+    QualityAcceptanceRate      DECIMAL(5,2)   NOT NULL,
+    PriceComplianceRate        DECIMAL(5,2)   NOT NULL,
+    ServiceResponsivenessScore DECIMAL(4,2)   NOT NULL,
+    OverallKpiScore            DECIMAL(5,2)   NOT NULL,
+    ReviewNotes                NVARCHAR(500)  NULL,
+    ReviewedAt                 DATETIME2      NOT NULL CONSTRAINT DF_PostContract_ReviewedAt DEFAULT (SYSDATETIME()),
+    CONSTRAINT PK_PostContractReviews PRIMARY KEY (ReviewID),
+    CONSTRAINT FK_PostContractReviews_Batch    FOREIGN KEY (BatchID)    REFERENCES EvaluationBatches(BatchID),
+    CONSTRAINT FK_PostContractReviews_Supplier FOREIGN KEY (SupplierID) REFERENCES Suppliers(SupplierID),
+    CONSTRAINT FK_PostContractReviews_User     FOREIGN KEY (ReviewedBy) REFERENCES Users(UserID),
+    CONSTRAINT CK_PostContract_OTD     CHECK (OnTimeDeliveryRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Quality CHECK (QualityAcceptanceRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Price   CHECK (PriceComplianceRate BETWEEN 0 AND 100),
+    CONSTRAINT CK_PostContract_Service CHECK (ServiceResponsivenessScore BETWEEN 0 AND 10),
+    CONSTRAINT CK_PostContract_Overall CHECK (OverallKpiScore BETWEEN 0 AND 100)
+);
+GO
+
 GO
 
 /* ==================== 06_Triggers.sql ==================== */
@@ -708,6 +733,39 @@ BEGIN
 END;
 GO
 
+-- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch đã Completed và Supplier thuộc BatchSuppliers
+CREATE TRIGGER TR_PostContractReviews_ValidateCompletedBatch
+ON PostContractReviews
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status <> N'Completed'
+    )
+    BEGIN
+        RAISERROR(N'Chỉ được ghi nhận đánh giá thực hiện hợp đồng cho đợt đánh giá đã hoàn tất (Completed).', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchSuppliers bs
+            WHERE bs.BatchID = i.BatchID AND bs.SupplierID = i.SupplierID
+        )
+    )
+    BEGIN
+        RAISERROR(N'SupplierID trong PostContractReviews phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO
+
 GO
 
 /* ==================== 07_Indexes.sql ==================== */
@@ -739,6 +797,7 @@ CREATE INDEX IX_AuditLogs_ActionTime            ON AuditLogs(ActionTime DESC);
 CREATE INDEX IX_BatchRoundSnapshots_Batch       ON BatchRoundSnapshots(BatchID, CreatedAt DESC);
 CREATE INDEX IX_AHPEvaluator_Batch              ON AHPEvaluatorAssignments(BatchID, Status);
 CREATE INDEX IX_AHPEvalComp_Batch_User          ON AHPEvaluatorComparisons(BatchID, UserID);
+CREATE INDEX IX_PostContractReviews_Supplier_Date ON PostContractReviews(SupplierID, ReviewedAt DESC);
 GO
 
 GO

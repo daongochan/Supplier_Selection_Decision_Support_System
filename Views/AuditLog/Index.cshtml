@@ -3,9 +3,13 @@
 
 @{
     ViewData["Title"] = "Audit Logs";
+    var fromDateParam = Model.FromDate?.ToString("yyyy-MM-dd");
+    var toDateParam = Model.ToDate?.ToString("yyyy-MM-dd");
     var isFiltered = !string.IsNullOrWhiteSpace(Model.Keyword) ||
                      (!string.IsNullOrWhiteSpace(Model.ActionType) && Model.ActionType != "All") ||
-                     Model.UserId.HasValue;
+                     Model.UserId.HasValue ||
+                     Model.FromDate.HasValue ||
+                     Model.ToDate.HasValue;
 }
 
 @section Styles {
@@ -22,6 +26,28 @@
         <p class="page-description">
             Track and inspect user activity, data modifications, and critical evaluation decisions across the system.
         </p>
+    </div>
+    <div class="page-header-actions">
+        <a asp-action="ExportCsv"
+           asp-route-keyword="@Model.Keyword"
+           asp-route-actionType="@Model.ActionType"
+           asp-route-userId="@Model.UserId"
+           asp-route-fromDate="@fromDateParam"
+           asp-route-toDate="@toDateParam"
+           class="btn-outline"
+           title="Export filtered audit logs as CSV">
+            <i class="bi bi-filetype-csv" aria-hidden="true"></i> Export CSV
+        </a>
+        <a asp-action="ExportExcel"
+           asp-route-keyword="@Model.Keyword"
+           asp-route-actionType="@Model.ActionType"
+           asp-route-userId="@Model.UserId"
+           asp-route-fromDate="@fromDateParam"
+           asp-route-toDate="@toDateParam"
+           class="btn-outline"
+           title="Export filtered audit logs as Excel workbook">
+            <i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Export Excel
+        </a>
     </div>
 </div>
 
@@ -97,7 +123,7 @@
 <!-- =========================================================
      SEARCH & FILTER CARD
      ========================================================= -->
-<div class="filter-card">
+<search class="filter-card" aria-label="Filter audit logs">
     <form asp-action="Index" method="get" class="audit-filter">
         <input type="hidden" name="page" value="1" />
 
@@ -143,7 +169,27 @@
             </select>
         </div>
 
-        <!-- 4. Filter Action Buttons -->
+        <!-- 4. From Date -->
+        <div class="filter-field">
+            <label for="fromDate">From Date</label>
+            <input type="date"
+                   id="fromDate"
+                   name="fromDate"
+                   value="@fromDateParam"
+                   class="form-control" />
+        </div>
+
+        <!-- 5. To Date -->
+        <div class="filter-field">
+            <label for="toDate">To Date</label>
+            <input type="date"
+                   id="toDate"
+                   name="toDate"
+                   value="@toDateParam"
+                   class="form-control" />
+        </div>
+
+        <!-- 6. Filter Action Buttons -->
         <div class="filter-actions">
             <button type="submit" class="btn-primary" title="Search">
                 Search
@@ -154,7 +200,7 @@
             </a>
         </div>
     </form>
-</div>
+</search>
 
 @if (isFiltered)
 {
@@ -178,7 +224,7 @@
 <div class="table-card">
     @if (Model.Logs.Any())
     {
-        <div class="data-table-wrapper">
+        <div class="data-table-wrapper" role="region" aria-label="Audit logs" tabindex="0">
             <table class="data-table audit-table">
                 <thead>
                     <tr>

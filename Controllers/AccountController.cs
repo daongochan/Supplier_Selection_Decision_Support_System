@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -209,6 +210,7 @@ public class AccountController : Controller
         await HttpContext.SignOutAsync(
             CookieAuthenticationDefaults.AuthenticationScheme);
 
+        Response.Headers["Clear-Site-Data"] = "\"cookies\", \"storage\", \"cache\"";
         _logger.LogInformation("Người dùng {Username} đã đăng xuất.", username);
 
         return RedirectToAction(nameof(Login));
@@ -219,5 +221,38 @@ public class AccountController : Controller
     public IActionResult AccessDenied()
     {
         return View();
+    }
+
+    // POST: /Account/SetLanguage
+    [HttpPost]
+    [Authorize]
+    [ValidateAntiForgeryToken]
+    public IActionResult SetLanguage(string lang, string? returnUrl = null)
+    {
+        var normalizedLang = string.Equals(
+            lang?.Trim(),
+            "vi",
+            StringComparison.OrdinalIgnoreCase)
+            ? "vi"
+            : "en";
+
+        Response.Cookies.Append(
+            SupplierSelectionDSS.Web.Localization.DssUiLocalizer.LanguageCookieName,
+            normalizedLang,
+            new CookieOptions
+            {
+                HttpOnly = true,
+                IsEssential = true,
+                SameSite = SameSiteMode.Lax,
+                Secure = Request.IsHttps,
+                Expires = DateTimeOffset.UtcNow.AddDays(180)
+            });
+
+        if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+        {
+            return LocalRedirect(returnUrl);
+        }
+
+        return RedirectToAction("Index", "Dashboard");
     }
 }

@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
@@ -41,6 +44,9 @@ public class AuditLogService
         public const string GenerateAiOverrideDraft = AuditActions.GenerateAiOverrideDraft;
         public const string ExtractAiRfqScores = AuditActions.ExtractAiRfqScores;
         public const string SuggestAiAhpMatrix = AuditActions.SuggestAiAhpMatrix;
+        public const string SimulateOrderAllocation = AuditActions.SimulateOrderAllocation;
+        public const string RecordPostContractReview = AuditActions.RecordPostContractReview;
+        public const string ExportAuditLogs = AuditActions.ExportAuditLogs;
     }
 
     private static readonly string[] SupportedActions = AuditActions.All;
@@ -131,109 +137,19 @@ public class AuditLogService
             string? actionType,
             int? userId,
             int pageNumber = 1,
-            int pageSize = 15)
+            int pageSize = 15,
+            DateTime? fromDate = null,
+            DateTime? toDate = null)
     {
         pageNumber = Math.Max(pageNumber, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        keyword =
-            keyword?.Trim();
+        keyword = keyword?.Trim();
+        actionType = string.IsNullOrWhiteSpace(actionType)
+            ? "All"
+            : actionType.Trim();
 
-
-        actionType =
-            string.IsNullOrWhiteSpace(
-                actionType)
-                    ? "All"
-                    : actionType.Trim();
-
-
-        var query =
-            _context.AuditLogs
-                .AsNoTracking()
-                .Include(
-                    x =>
-                        x.User)
-                .AsQueryable();
-
-
-        // =====================================================
-        // KEYWORD
-        // =====================================================
-
-        if (!string.IsNullOrWhiteSpace(
-                keyword))
-        {
-            query =
-                query.Where(
-                    x =>
-                        (
-                            x.Description != null &&
-                            x.Description.Contains(
-                                keyword)
-                        )
-                        ||
-                        (
-                            x.TargetTable != null &&
-                            x.TargetTable.Contains(
-                                keyword)
-                        )
-                        ||
-                        (
-                            x.ActionType.Contains(
-                                keyword)
-                        )
-                        ||
-                        (
-                            x.TargetId.HasValue &&
-                            x.TargetId.Value
-                                .ToString()
-                                .Contains(
-                                    keyword)
-                        )
-                        ||
-                        (
-                            x.User != null &&
-                            (
-                                x.User.Username.Contains(
-                                    keyword)
-                                ||
-                                x.User.FullName.Contains(
-                                    keyword)
-                            )
-                        ));
-        }
-
-
-        // =====================================================
-        // ACTION
-        // =====================================================
-
-        if (
-            actionType != "All" &&
-            SupportedActions.Contains(
-                actionType))
-        {
-            query =
-                query.Where(
-                    x =>
-                        x.ActionType ==
-                        actionType);
-        }
-
-
-        // =====================================================
-        // USER
-        // =====================================================
-
-        if (userId.HasValue &&
-            userId.Value > 0)
-        {
-            query =
-                query.Where(
-                    x =>
-                        x.UserId ==
-                        userId.Value);
-        }
+        var query = BuildFilteredQuery(keyword, actionType, userId, fromDate, toDate);
 
         var totalCount = await query.CountAsync();
         var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
@@ -251,113 +167,247 @@ public class AuditLogService
 
         var logs = totalCount == 0
             ? new List<AuditLogListItemViewModel>()
-            : await query
-                .OrderByDescending(
-                    x =>
-                        x.ActionTime)
-                .ThenByDescending(
-                    x =>
-                        x.LogId)
-                .Skip(skip)
-                .Take(pageSize)
-                .Select(
-                    x =>
-                        new AuditLogListItemViewModel
-                        {
-                            LogId =
-                                x.LogId,
-
-                            UserId =
-                                x.UserId,
-
-                            Username =
-                                x.User != null
-                                    ? x.User.Username
-                                    : "System",
-
-                            FullName =
-                                x.User != null
-                                    ? x.User.FullName
-                                    : "System",
-
-                            ActionType =
-                                x.ActionType,
-
-                            TargetTable =
-                                x.TargetTable,
-
-                            TargetId =
-                                x.TargetId,
-
-                            OldValue =
-                                SanitizeSensitiveData(x.OldValue),
-
-                            NewValue =
-                                SanitizeSensitiveData(x.NewValue),
-
-                            ActionTime =
-                                x.ActionTime,
-
-                            Description =
-                                x.Description
-                        })
+            : await ProjectToViewModels(
+                query
+                    .OrderByDescending(x => x.ActionTime)
+                    .ThenByDescending(x => x.LogId)
+                    .Skip(skip)
+                    .Take(pageSize))
                 .ToListAsync();
 
+        SanitizeLogs(logs);
 
         var users =
             await _context.Users
                 .AsNoTracking()
-                .OrderBy(
-                    x =>
-                        x.FullName)
-                .ThenBy(
-                    x =>
-                        x.Username)
-                .Select(
-                    x =>
-                        new AuditLogUserOptionViewModel
-                        {
-                            UserId =
-                                x.UserId,
-
-                            Username =
-                                x.Username,
-
-                            FullName =
-                                x.FullName
-                        })
+                .OrderBy(x => x.FullName)
+                .ThenBy(x => x.Username)
+                .Select(x => new AuditLogUserOptionViewModel
+                {
+                    UserId = x.UserId,
+                    Username = x.Username,
+                    FullName = x.FullName
+                })
                 .ToListAsync();
-
 
         return new AuditLogIndexViewModel
         {
-            Keyword =
-                keyword,
-
-            ActionType =
-                actionType,
-
-            UserId =
-                userId,
-
-            Logs =
-                logs,
-
-            Users =
-                users,
-
-            PageNumber =
-                pageNumber,
-
-            PageSize =
-                pageSize,
-
-            TotalCount =
-                totalCount,
-
-            TotalPages =
-                totalPages
+            Keyword = keyword,
+            ActionType = actionType,
+            UserId = userId,
+            FromDate = fromDate?.Date,
+            ToDate = toDate?.Date,
+            Logs = logs,
+            Users = users,
+            PageNumber = pageNumber,
+            PageSize = pageSize,
+            TotalCount = totalCount,
+            TotalPages = totalPages
         };
+    }
+
+    public async Task<List<AuditLogListItemViewModel>> ExportLogsAsync(
+        string? keyword,
+        string? actionType,
+        int? userId,
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int maxRows = 5000)
+    {
+        maxRows = Math.Clamp(maxRows, 1, 10000);
+        keyword = keyword?.Trim();
+        actionType = string.IsNullOrWhiteSpace(actionType)
+            ? "All"
+            : actionType.Trim();
+
+        var query = BuildFilteredQuery(keyword, actionType, userId, fromDate, toDate);
+        var logs = await ProjectToViewModels(
+                query
+                    .OrderByDescending(x => x.ActionTime)
+                    .ThenByDescending(x => x.LogId)
+                    .Take(maxRows))
+            .ToListAsync();
+
+        SanitizeLogs(logs);
+        return logs;
+    }
+
+    public static byte[] BuildCsvBytes(IReadOnlyList<AuditLogListItemViewModel> logs)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("LogId,TimestampUtc,Username,FullName,ActionType,TargetTable,TargetId,Description,OldValue,NewValue");
+
+        foreach (var log in logs)
+        {
+            var fields = new[]
+            {
+                log.LogId.ToString(CultureInfo.InvariantCulture),
+                log.ActionTime.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                EscapeCsvField(log.Username),
+                EscapeCsvField(log.FullName),
+                EscapeCsvField(log.ActionType),
+                EscapeCsvField(log.TargetTable),
+                log.TargetId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                EscapeCsvField(log.Description),
+                EscapeCsvField(log.OldValue),
+                EscapeCsvField(log.NewValue)
+            };
+            sb.AppendLine(string.Join(",", fields));
+        }
+
+        var utf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+        return utf8Bom.GetBytes(sb.ToString());
+    }
+
+    public static byte[] BuildExcelBytes(IReadOnlyList<AuditLogListItemViewModel> logs)
+    {
+        using var workbook = new XLWorkbook();
+        var worksheet = workbook.Worksheets.Add("Audit Logs");
+
+        var headers = new[]
+        {
+            "Log ID",
+            "Timestamp (UTC)",
+            "Username",
+            "Full Name",
+            "Action Type",
+            "Target Table",
+            "Target ID",
+            "Description",
+            "Before (OldValue)",
+            "After (NewValue)"
+        };
+
+        for (var col = 0; col < headers.Length; col++)
+        {
+            var cell = worksheet.Cell(1, col + 1);
+            cell.Value = headers[col];
+            cell.Style.Font.Bold = true;
+            cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#EFF6FF");
+        }
+
+        for (var i = 0; i < logs.Count; i++)
+        {
+            var row = i + 2;
+            var log = logs[i];
+            worksheet.Cell(row, 1).Value = log.LogId;
+            worksheet.Cell(row, 2).Value = log.ActionTime.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            worksheet.Cell(row, 3).Value = SanitizeSpreadsheetCell(log.Username);
+            worksheet.Cell(row, 4).Value = SanitizeSpreadsheetCell(log.FullName);
+            worksheet.Cell(row, 5).Value = SanitizeSpreadsheetCell(log.ActionType);
+            worksheet.Cell(row, 6).Value = SanitizeSpreadsheetCell(log.TargetTable);
+            worksheet.Cell(row, 7).Value = log.TargetId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            worksheet.Cell(row, 8).Value = SanitizeSpreadsheetCell(log.Description);
+            worksheet.Cell(row, 9).Value = SanitizeSpreadsheetCell(log.OldValue);
+            worksheet.Cell(row, 10).Value = SanitizeSpreadsheetCell(log.NewValue);
+        }
+
+        worksheet.Columns().AdjustToContents(1, 50);
+
+        using var ms = new MemoryStream();
+        workbook.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    public static string SanitizeSpreadsheetCell(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = value.TrimStart();
+        if (value[0] is '\t' or '\r' ||
+            (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@'))
+        {
+            return "'" + value;
+        }
+
+        return value;
+    }
+
+    private static string EscapeCsvField(string? value)
+    {
+        var safe = SanitizeSpreadsheetCell(value);
+        if (safe.IndexOfAny([',', '"', '\r', '\n']) >= 0)
+        {
+            return $"\"{safe.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        }
+
+        return safe;
+    }
+
+    private IQueryable<AuditLog> BuildFilteredQuery(
+        string? keyword,
+        string actionType,
+        int? userId,
+        DateTime? fromDate,
+        DateTime? toDate)
+    {
+        var query =
+            _context.AuditLogs
+                .AsNoTracking()
+                .Include(x => x.User)
+                .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            query = query.Where(x =>
+                (x.Description != null && x.Description.Contains(keyword)) ||
+                (x.TargetTable != null && x.TargetTable.Contains(keyword)) ||
+                x.ActionType.Contains(keyword) ||
+                (x.TargetId.HasValue && x.TargetId.Value.ToString().Contains(keyword)) ||
+                (x.User != null && (x.User.Username.Contains(keyword) || x.User.FullName.Contains(keyword))));
+        }
+
+        if (actionType != "All" && SupportedActions.Contains(actionType))
+        {
+            query = query.Where(x => x.ActionType == actionType);
+        }
+
+        if (userId.HasValue && userId.Value > 0)
+        {
+            query = query.Where(x => x.UserId == userId.Value);
+        }
+
+        if (fromDate.HasValue)
+        {
+            var startUtc = DateTime.SpecifyKind(fromDate.Value.Date, DateTimeKind.Utc);
+            query = query.Where(x => x.ActionTime >= startUtc);
+        }
+
+        if (toDate.HasValue)
+        {
+            var endExclusiveUtc = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1), DateTimeKind.Utc);
+            query = query.Where(x => x.ActionTime < endExclusiveUtc);
+        }
+
+        return query;
+    }
+
+    private static IQueryable<AuditLogListItemViewModel> ProjectToViewModels(IQueryable<AuditLog> query)
+        => query.Select(x => new AuditLogListItemViewModel
+        {
+            LogId = x.LogId,
+            UserId = x.UserId,
+            Username = x.User != null ? x.User.Username : "System",
+            FullName = x.User != null ? x.User.FullName : "System",
+            ActionType = x.ActionType,
+            TargetTable = x.TargetTable,
+            TargetId = x.TargetId,
+            OldValue = x.OldValue,
+            NewValue = x.NewValue,
+            ActionTime = x.ActionTime,
+            Description = x.Description
+        });
+
+    private static void SanitizeLogs(List<AuditLogListItemViewModel> logs)
+    {
+        foreach (var item in logs)
+        {
+            item.OldValue = SanitizeSensitiveData(item.OldValue);
+            item.NewValue = SanitizeSensitiveData(item.NewValue);
+        }
     }
 
 

@@ -56,10 +56,10 @@
         <a asp-controller="Dashboard"
            asp-action="Index"
            class="sidebar-link @(currentController == "Dashboard" ? "active" : "")"
-           title="Dashboard"
-           aria-label="Dashboard">
+           title="@DssUiLocalizer.T(Context, "Dashboard")"
+           aria-label="@DssUiLocalizer.T(Context, "Dashboard")">
             <i class="bi bi-grid-1x2" aria-hidden="true"></i>
-            <span class="sidebar-link-text">Dashboard</span>
+            <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Dashboard")</span>
         </a>
 
         <!-- Suppliers -->
@@ -69,10 +69,10 @@
             <a asp-controller="Supplier"
                asp-action="Index"
                class="sidebar-link @(currentController == "Supplier" ? "active" : "")"
-               title="Suppliers"
-               aria-label="Suppliers">
+               title="@DssUiLocalizer.T(Context, "Suppliers")"
+               aria-label="@DssUiLocalizer.T(Context, "Suppliers")">
                 <i class="bi bi-building" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Suppliers</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Suppliers")</span>
             </a>
         }
 
@@ -83,10 +83,10 @@
             <a asp-controller="ProductGroup"
                asp-action="Index"
                class="sidebar-link @(currentController == "ProductGroup" ? "active" : "")"
-               title="Product Groups"
-               aria-label="Product Groups">
+               title="@DssUiLocalizer.T(Context, "Product Groups")"
+               aria-label="@DssUiLocalizer.T(Context, "Product Groups")">
                 <i class="bi bi-box-seam" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Product Groups</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Product Groups")</span>
             </a>
         }
 
@@ -97,10 +97,10 @@
             <a asp-controller="Criteria"
                asp-action="Index"
                class="sidebar-link @(currentController == "Criteria" ? "active" : "")"
-               title="Evaluation Criteria"
-               aria-label="Evaluation Criteria">
+               title="@DssUiLocalizer.T(Context, "Evaluation Criteria")"
+               aria-label="@DssUiLocalizer.T(Context, "Evaluation Criteria")">
                 <i class="bi bi-sliders" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Evaluation Criteria</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Evaluation Criteria")</span>
             </a>
         }
 
@@ -119,10 +119,10 @@
                                      currentController == "DecisionResult" ||
                                      currentController == "Report"
                                      ? "active" : "")"
-               title="Evaluation Batches"
-               aria-label="Evaluation Batches">
+               title="@DssUiLocalizer.T(Context, "Evaluation Batches")"
+               aria-label="@DssUiLocalizer.T(Context, "Evaluation Batches")">
                 <i class="bi bi-collection" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Evaluation Batches</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Evaluation Batches")</span>
             </a>
         }
 
@@ -132,10 +132,10 @@
             <a asp-controller="User"
                asp-action="Index"
                class="sidebar-link @(currentController == "User" ? "active" : "")"
-               title="Users"
-               aria-label="Users">
+               title="@DssUiLocalizer.T(Context, "Users")"
+               aria-label="@DssUiLocalizer.T(Context, "Users")">
                 <i class="bi bi-people" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Users</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Users")</span>
             </a>
         }
 
@@ -145,10 +145,10 @@
             <a asp-controller="AuditLog"
                asp-action="Index"
                class="sidebar-link @(currentController == "AuditLog" ? "active" : "")"
-               title="Audit Logs"
-               aria-label="Audit Logs">
+               title="@DssUiLocalizer.T(Context, "Audit Logs")"
+               aria-label="@DssUiLocalizer.T(Context, "Audit Logs")">
                 <i class="bi bi-clock-history" aria-hidden="true"></i>
-                <span class="sidebar-link-text">Audit Logs</span>
+                <span class="sidebar-link-text">@DssUiLocalizer.T(Context, "Audit Logs")</span>
             </a>
         }
 
@@ -193,10 +193,10 @@
                 @Html.AntiForgeryToken()
                 <button type="submit"
                         class="btn-logout sidebar-btn-logout"
-                        title="Sign Out"
-                        aria-label="Sign Out">
+                        title="@DssUiLocalizer.T(Context, "Sign Out")"
+                        aria-label="@DssUiLocalizer.T(Context, "Sign Out")">
                     <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
-                    <span class="sidebar-logout-text">Sign Out</span>
+                    <span class="sidebar-logout-text">@DssUiLocalizer.T(Context, "Sign Out")</span>
                 </button>
             </form>
 

@@ -565,5 +565,59 @@
       "predicted_next": 0.235,
       "std_dev": 0.11672618
     }
+  },
+  "phase4_order_allocation_lp": {
+    "is_feasible": true,
+    "closeness": [
+      0.86,
+      0.72,
+      0.58,
+      0.44
+    ],
+    "unit_prices": [
+      140.0,
+      112.0,
+      96.0,
+      88.0
+    ],
+    "lead_times": [
+      14.0,
+      9.0,
+      6.0,
+      12.0
+    ],
+    "min_quantities": [
+      100.0,
+      50.0,
+      0.0,
+      0.0
+    ],
+    "max_capacities": [
+      600.0,
+      500.0,
+      450.0,
+      400.0
+    ],
+    "total_demand": 1000.0,
+    "max_share_percent": 45.0,
+    "budget_ceiling": 116000.0,
+    "max_weighted_lead_time": 10.5,
+    "quantities": [
+      290.9091,
+      450.0,
+      259.0909,
+      0.0
+    ],
+    "shares_percent": [
+      29.09,
+      45.0,
+      25.91,
+      0.0
+    ],
+    "total_tvp": 724.4545,
+    "total_cost": 116000.0,
+    "weighted_lead_time": 9.68,
+    "hhi": 3542.6,
+    "concentration_band": "Diversified"
   }
 }

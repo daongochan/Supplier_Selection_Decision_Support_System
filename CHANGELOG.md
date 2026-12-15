@@ -4,6 +4,32 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
+## [1.9.0] - 2026-12-15
+
+### Phase 4 — Enterprise Scale, Multi-Sourcing LP, Post-Contract KPI Feedback, Webhooks, REST API v1 & CSP Hardening
+
+- **Database Schema Upgrade & Distributed Infrastructure (`21` tables, `9` triggers, `2` views, `24` indexes):**
+  - Bổ sung bảng `PostContractReviews`, chỉ mục `IX_PostContractReviews_Supplier_Date` và trigger `TR_PostContractReviews_ValidateCompletedBatch` (chặn ghi nhận đánh giá khi đợt chưa `Completed` hoặc nhà cung cấp không thuộc đợt) đồng bộ trên `01_schema.sql`, `Run_All.sql`, `scripts/05`, `06`, `07`, `10_Verify_Database.sql` và bản vá idempotent `database/patches/20261215_phase4_post_contract_reviews.sql`.
+  - Đăng ký `AddDistributedMemoryCache()` cùng vòng đời khóa DataProtection bền vững tại `App_Data/keys` (chặn truy cập tĩnh `/keys/*`, `/app_data/*`), mở rộng `LoginAttemptService` và `DashboardService` hỗ trợ `IDistributedCache` tùy chọn.
+- **Per-Request Nonce CSP & Session Termination Security:**
+  - Áp dụng `Content-Security-Policy` cấp nonce mã hóa URL-safe sinh mới mỗi request (`CspExtensions`) thay thế `'unsafe-inline'` trên `script-src`, kết hợp `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` và `Clear-Site-Data: "cookies", "storage", "cache"` trên endpoint `POST /Account/Logout`.
+  - Loại bỏ toàn bộ `onclick=` nội tuyến trong các partial dùng chung (`_ConfirmationModal`, `_Toast`, `Error`) chuyển sang DOM listeners trong `wwwroot/js/site.js`.
+- **Multi-Sourcing Order Allocation Optimization (LP + HHI):**
+  - Xây dựng `OrderAllocationService` giải bài toán quy hoạch tuyến tính Two-Phase Simplex (quy tắc Bland) tối đa hóa Total Value of Purchasing $\sum CC_i Q_i$ dưới ràng buộc tổng cầu, sàn/trần công suất, trần tỷ trọng đa dạng hóa (`MaxSupplierSharePercent`), trần ngân sách (`BudgetCeiling`) và thời gian giao hàng bình quân gia quyền tối đa (`MaxWeightedLeadTime`).
+  - Tính chỉ số tập trung Herfindahl-Hirschman (`HHI`) cùng bảng đối chiếu Single-Source Rank #1 qua route `POST /DecisionResult/AllocateOrder`.
+- **Post-Contract Performance Feedback & Closed-Loop Scorecard:**
+  - Xây dựng `PostContractReviewService` với endpoint `POST /DecisionResult/RecordPostContractReview`, tính điểm KPI thực thi tổng hợp (`0.35*OTD + 0.35*QA + 0.20*PC + 0.10*(10*SR)`) và dự phòng an toàn khi bảng chưa cấp phát (`SqlException` 208/207).
+  - Tích hợp vòng hồi tiếp vào `SupplierService` & `SupplierRiskScoringService`: KPI hậu hợp đồng mạnh ($\ge 90$) giảm tối đa `6` điểm rủi ro, KPI yếu ($< 75$) cộng tối đa `15` điểm rủi ro trên Scorecard `/Supplier/Details/{id}`.
+- **Enterprise Governance, Notifications, Webhooks, Localization & REST API v1:**
+  - Triển khai `OutboundWebhookDispatcher` ký `HMAC-SHA256` (`X-DSS-Event`, `X-DSS-Timestamp`, `X-DSS-Signature-256`) cho sự kiện `batch.started`, `topsis.calculated`, `decision.*`, và `post_contract.reviewed`.
+  - Thêm `WorkflowNotificationService` (`GET /Notifications/Pending`) gắn Popover API + Anchor Positioning trên Topbar; thêm bộ chuyển đổi `EN | VI` (`POST /Account/SetLanguage`, mặc định `en`); bổ sung lọc khoảng ngày (`FromDate`/`ToDate`) và xuất CSV/Excel chống Formula Injection trên `/AuditLog`.
+  - Mở `IntegrationApiController` (`/api/v1/health`, `/api/v1/batches`, `/api/v1/batches/{batchId}/summary`, `/api/v1/suppliers/{supplierId}/scorecard`) xác thực Cookie hoặc `X-Api-Key` so sánh constant-time.
+- **Verification & Automated Tests:**
+  - Mở rộng `tools/verify/verify_mcdm.py` (`solve_order_allocation_lp`) và `McdmBenchmarkParityTests` đối chiếu chéo LP Two-Phase Simplex & HHI.
+  - Bổ sung 4 bộ kiểm thử xUnit: `OrderAllocationOptimizationTests`, `PostContractFeedbackAndAuditExportTests`, `WorkflowNotificationAndWebhookTests`, và `EnterpriseSecurityCspAndApiTests`.
+
+---
+
 ## [1.8.0] - 2026-12-09
 
 ### Phase 3 — Multi-Provider AI Copilot, RFQ Document Extraction, AHP Elicitation Coach & Statistical Risk Scoring

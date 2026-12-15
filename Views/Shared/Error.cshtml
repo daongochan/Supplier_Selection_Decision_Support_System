@@ -54,7 +54,7 @@
             }
 
             <div style="display: flex; gap: 12px; justify-content: flex-end; flex-wrap: wrap;">
-                <button type="button" onclick="window.history.length > 1 ? window.history.back() : window.location.href='/'" class="btn" style="padding: 10px 20px; border-radius: var(--radius-md, 12px); border: 1px solid var(--border-strong, #cbd5e1); background: var(--surface, #ffffff); color: var(--body, #334155); font-weight: 600; font-size: 14px; cursor: pointer;">
+                <button type="button" data-dss-go-back="true" class="btn" style="padding: 10px 20px; border-radius: var(--radius-md, 12px); border: 1px solid var(--border-strong, #cbd5e1); background: var(--surface, #ffffff); color: var(--body, #334155); font-weight: 600; font-size: 14px; cursor: pointer;">
                     <i class="bi bi-arrow-left"></i> Go Back
                 </button>
                 <a href="@Url.Action("Index", "Dashboard")" class="btn btn-primary" style="padding: 10px 22px; border-radius: var(--radius-md, 12px); background: var(--terracotta, #1d4ed8); color: #ffffff; font-weight: 600; font-size: 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 8px;">

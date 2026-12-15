@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
 using SupplierSelectionDSS.Exceptions;
+using SupplierSelectionDSS.Infrastructure.Webhooks;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Constants;
 using SupplierSelectionDSS.Domain.Rules;
@@ -13,14 +14,17 @@ namespace SupplierSelectionDSS.Services;
 public class EvaluationBatchService
 {
     private readonly ApplicationDbContext _context;
+    private readonly IWebhookDispatcher? _webhookDispatcher;
     private readonly ILogger<EvaluationBatchService> _logger;
 
     public EvaluationBatchService(
         ApplicationDbContext context,
-        ILogger<EvaluationBatchService>? logger = null)
+        ILogger<EvaluationBatchService>? logger = null,
+        IWebhookDispatcher? webhookDispatcher = null)
     {
         _context = context;
         _logger = logger ?? NullLogger<EvaluationBatchService>.Instance;
+        _webhookDispatcher = webhookDispatcher;
     }
 
 
@@ -991,6 +995,13 @@ public class EvaluationBatchService
             "Bắt đầu đánh giá cho đợt {BatchCode} (ID: {BatchId}).",
             batch.BatchCode,
             batch.BatchId);
+
+        if (_webhookDispatcher != null)
+        {
+            await _webhookDispatcher.DispatchAsync(
+                "batch.started",
+                new { batch.BatchId, batch.BatchCode, batch.BatchName, startedAtUtc = DateTime.UtcNow });
+        }
     }
 
 

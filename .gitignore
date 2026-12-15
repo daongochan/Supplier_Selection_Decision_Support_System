@@ -39,6 +39,7 @@ wwwroot/reports/*
 !wwwroot/reports/.gitkeep
 App_Data/reports/*
 !App_Data/reports/.gitkeep
+App_Data/keys/
 
 ## Local Secrets, Certificates & Runtime artifacts
 appsettings*.local.json

@@ -413,7 +413,7 @@
 </div>
 
 @section Scripts {
-    <script>
+    <script nonce="@Context.GetCspNonce()">
         document.addEventListener("DOMContentLoaded", function () {
             // Dropdown menu toggle
             document.addEventListener("click", function (e) {

@@ -144,6 +144,50 @@
     document.addEventListener("DOMContentLoaded", function () {
 
         // =====================================================
+        // CSP-SAFE DELEGATED CONTROLS (TOAST, MODAL, ERROR BACK)
+        // =====================================================
+        const dssConfirmModalEl = document.getElementById("dssConfirmModal");
+        if (dssConfirmModalEl) {
+            dssConfirmModalEl.addEventListener("click", function (event) {
+                if (event.target === dssConfirmModalEl) {
+                    window.DSS.handleBackdropClick();
+                }
+            });
+        }
+
+        const dssConfirmCloseBtn = document.getElementById("dssConfirmCloseBtn");
+        if (dssConfirmCloseBtn) {
+            dssConfirmCloseBtn.addEventListener("click", function () {
+                window.DSS.closeConfirmModal();
+            });
+        }
+
+        const dssConfirmCancelBtn = document.getElementById("dssConfirmCancelBtn");
+        if (dssConfirmCancelBtn) {
+            dssConfirmCancelBtn.addEventListener("click", function () {
+                window.DSS.closeConfirmModal();
+            });
+        }
+
+        document.addEventListener("click", function (event) {
+            const toastCloseBtn = event.target.closest(".dss-toast-close");
+            if (toastCloseBtn) {
+                const toast = toastCloseBtn.closest(".dss-toast");
+                if (toast) toast.remove();
+                return;
+            }
+
+            const backBtn = event.target.closest('[data-dss-go-back="true"]');
+            if (backBtn) {
+                if (window.history.length > 1) {
+                    window.history.back();
+                } else {
+                    window.location.href = "/";
+                }
+            }
+        });
+
+        // =====================================================
         // COLLAPSIBLE SIDEBAR & RESPONSIVE MOBILE NAVIGATION
         // =====================================================
         const STORAGE_KEY = "dss_sidebar_collapsed";
@@ -563,6 +607,132 @@
                 }
             });
         });
+
+        // =====================================================
+        // WORKFLOW NOTIFICATION POPOVER
+        // =====================================================
+        (function initWorkflowNotifications() {
+            const trigger = document.getElementById("dssNotifTrigger");
+            const popover = document.getElementById("dssNotifPopover");
+            const badge = document.getElementById("dssNotifCount");
+            const list = document.getElementById("dssNotifList");
+            if (!trigger || !popover || !badge || !list) {
+                return;
+            }
+
+            const supportsAnchor =
+                typeof window.CSS !== "undefined" &&
+                typeof window.CSS.supports === "function" &&
+                window.CSS.supports("position-area", "block-end");
+
+            function positionPopoverFallback() {
+                if (supportsAnchor) {
+                    return;
+                }
+                const rect = trigger.getBoundingClientRect();
+                const popWidth = Math.min(340, window.innerWidth - 24);
+                const left = Math.max(12, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12));
+                const top = Math.min(rect.bottom + 8, window.innerHeight - 120);
+                popover.style.position = "fixed";
+                popover.style.left = left + "px";
+                popover.style.top = top + "px";
+                popover.style.right = "auto";
+            }
+
+            function renderItems(items) {
+                list.textContent = "";
+                if (!Array.isArray(items) || items.length === 0) {
+                    const empty = document.createElement("div");
+                    empty.className = "topbar-notif-empty";
+                    empty.textContent = "No pending workflow items.";
+                    list.appendChild(empty);
+                    return;
+                }
+
+                items.forEach(function (item) {
+                    const rawUrl = item.targetUrl || item.TargetUrl || "/EvaluationBatch";
+                    const safeUrl = typeof rawUrl === "string" && rawUrl.startsWith("/") ? rawUrl : "/EvaluationBatch";
+
+                    const link = document.createElement("a");
+                    link.className = "topbar-notif-item";
+                    link.href = safeUrl;
+
+                    const topRow = document.createElement("div");
+                    topRow.className = "topbar-notif-item-top";
+
+                    const titleEl = document.createElement("span");
+                    titleEl.className = "topbar-notif-item-title";
+                    titleEl.textContent = item.title || item.Title || "Workflow Item";
+
+                    const badgeEl = document.createElement("span");
+                    badgeEl.className = "topbar-notif-item-badge";
+                    badgeEl.textContent = item.badgeText || item.BadgeText || "Action";
+
+                    topRow.appendChild(titleEl);
+                    topRow.appendChild(badgeEl);
+
+                    const subEl = document.createElement("div");
+                    subEl.className = "topbar-notif-item-sub";
+                    subEl.textContent = item.subtitle || item.Subtitle || "";
+
+                    link.appendChild(topRow);
+                    link.appendChild(subEl);
+                    list.appendChild(link);
+                });
+            }
+
+            function loadNotifications() {
+                fetch("/Notifications/Pending", {
+                    method: "GET",
+                    credentials: "same-origin",
+                    headers: { "Accept": "application/json" }
+                })
+                    .then(function (resp) {
+                        if (!resp.ok) {
+                            throw new Error("HTTP " + resp.status);
+                        }
+                        return resp.json();
+                    })
+                    .then(function (data) {
+                        const count = Number(data && (data.count ?? data.Count ?? 0));
+                        const items = (data && (data.items || data.Items)) || [];
+                        if (count > 0) {
+                            badge.textContent = count > 99 ? "99+" : String(count);
+                            badge.hidden = false;
+                        } else {
+                            badge.textContent = "0";
+                            badge.hidden = true;
+                        }
+                        renderItems(items);
+                    })
+                    .catch(function () {
+                        list.textContent = "";
+                        const err = document.createElement("div");
+                        err.className = "topbar-notif-empty";
+                        err.textContent = "Unable to load notifications.";
+                        list.appendChild(err);
+                    });
+            }
+
+            popover.addEventListener("toggle", function (e) {
+                const isOpen = e.newState === "open";
+                trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+                if (isOpen) {
+                    positionPopoverFallback();
+                    loadNotifications();
+                }
+            });
+
+            if (!supportsAnchor) {
+                window.addEventListener("resize", function () {
+                    if (popover.matches(":popover-open")) {
+                        positionPopoverFallback();
+                    }
+                });
+            }
+
+            loadNotifications();
+        })();
 
         // =====================================================
         // SUPPLIER RADIO SELECTION STATE

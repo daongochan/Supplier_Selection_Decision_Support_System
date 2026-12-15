@@ -428,6 +428,184 @@ def calculate_vikor(decision_matrix, weights, criteria_types, v=0.5):
     }
 
 
+def _pivot_tableau(tab, basis, leave_row, enter_col):
+    pivot_val = tab[leave_row][enter_col]
+    cols = len(tab[0])
+    for c in range(cols):
+        tab[leave_row][c] /= pivot_val
+    tab[leave_row][enter_col] = 1.0
+
+    for r in range(len(tab)):
+        if r == leave_row:
+            continue
+        factor = tab[r][enter_col]
+        if abs(factor) <= 1e-14:
+            continue
+        for c in range(cols):
+            tab[r][c] -= factor * tab[leave_row][c]
+        tab[r][enter_col] = 0.0
+
+    basis[leave_row] = enter_col
+
+
+def _run_simplex_tableau(tab, basis, num_rows, obj_row, rhs_col, allowed_cols_limit):
+    for _ in range(5000):
+        enter_col = -1
+        for c in range(allowed_cols_limit):
+            if tab[obj_row][c] < -1e-9:
+                enter_col = c
+                break
+        if enter_col < 0:
+            break
+
+        leave_row = -1
+        best_ratio = float("inf")
+        best_basis = 10**9
+        for r in range(num_rows):
+            entry = tab[r][enter_col]
+            if entry <= 1e-9:
+                continue
+            rhs = max(0.0, tab[r][rhs_col])
+            ratio = rhs / entry
+            if ratio < best_ratio - 1e-11 or (abs(ratio - best_ratio) <= 1e-11 and basis[r] < best_basis):
+                best_ratio = ratio
+                best_basis = basis[r]
+                leave_row = r
+
+        if leave_row < 0:
+            break
+
+        _pivot_tableau(tab, basis, leave_row, enter_col)
+
+
+def solve_order_allocation_lp(
+    closeness,
+    unit_prices,
+    lead_times,
+    min_quantities,
+    max_capacities,
+    total_demand,
+    max_share_percent,
+    budget_ceiling=None,
+    max_weighted_lead_time=None,
+):
+    """Independent Two-Phase Simplex LP solver + HHI for Phase 4 multi-sourcing order allocation."""
+    m = len(closeness)
+    share_pct = max(5.0, min(100.0, float(max_share_percent)))
+    cap_limit = (share_pct / 100.0) * total_demand
+    eff_upper = [min(max_capacities[i], cap_limit) for i in range(m)]
+    sum_min = sum(min_quantities)
+    rem_demand = max(0.0, total_demand - sum_min)
+
+    has_budget = budget_ceiling is not None and budget_ceiling > 0 and any(p > 1e-9 for p in unit_prices)
+    rem_budget = max(0.0, budget_ceiling - sum(unit_prices[i] * min_quantities[i] for i in range(m))) if has_budget else 0.0
+
+    has_lead = max_weighted_lead_time is not None and max_weighted_lead_time > 0 and any(t > 1e-9 for t in lead_times)
+    rem_lead_rhs = max(0.0, max_weighted_lead_time * total_demand - sum(lead_times[i] * min_quantities[i] for i in range(m))) if has_lead else 0.0
+
+    slack_count = m + (1 if has_budget else 0) + (1 if has_lead else 0)
+    num_rows = 1 + slack_count
+    a0_col = m + slack_count
+    num_cols = a0_col + 1
+    rhs_col = num_cols
+    obj_row = num_rows
+
+    tab = [[0.0] * (num_cols + 1) for _ in range(num_rows + 1)]
+    basis = [0] * num_rows
+
+    for j in range(m):
+        tab[0][j] = 1.0
+    tab[0][a0_col] = 1.0
+    tab[0][rhs_col] = rem_demand
+    basis[0] = a0_col
+
+    for i in range(m):
+        r = 1 + i
+        tab[r][i] = 1.0
+        tab[r][m + i] = 1.0
+        tab[r][rhs_col] = max(0.0, eff_upper[i] - min_quantities[i])
+        basis[r] = m + i
+
+    next_row = 1 + m
+    if has_budget:
+        for j in range(m):
+            tab[next_row][j] = unit_prices[j]
+        tab[next_row][m + next_row - 1] = 1.0
+        tab[next_row][rhs_col] = rem_budget
+        basis[next_row] = m + next_row - 1
+        next_row += 1
+
+    if has_lead:
+        for j in range(m):
+            tab[next_row][j] = lead_times[j]
+        tab[next_row][m + next_row - 1] = 1.0
+        tab[next_row][rhs_col] = rem_lead_rhs
+        basis[next_row] = m + next_row - 1
+
+    for j in range(m):
+        tab[obj_row][j] = -1.0
+    tab[obj_row][rhs_col] = -rem_demand
+
+    _run_simplex_tableau(tab, basis, num_rows, obj_row, rhs_col, num_cols)
+    if tab[obj_row][rhs_col] < -1e-6:
+        return {"is_feasible": False}
+
+    for r in range(num_rows):
+        if basis[r] == a0_col:
+            for c in range(a0_col):
+                if abs(tab[r][c]) > 1e-8:
+                    _pivot_tableau(tab, basis, r, c)
+                    break
+
+    for c in range(rhs_col + 1):
+        tab[obj_row][c] = 0.0
+    for j in range(m):
+        tab[obj_row][j] = -closeness[j]
+
+    for r in range(num_rows):
+        basic_col = basis[r]
+        coeff = tab[obj_row][basic_col]
+        if abs(coeff) > 1e-12:
+            for c in range(rhs_col + 1):
+                tab[obj_row][c] -= coeff * tab[r][c]
+
+    _run_simplex_tableau(tab, basis, num_rows, obj_row, rhs_col, a0_col)
+
+    shifted_x = [0.0] * m
+    for r in range(num_rows):
+        if basis[r] < m:
+            shifted_x[basis[r]] = max(0.0, tab[r][rhs_col])
+
+    quantities = [max(min_quantities[i], min(eff_upper[i], min_quantities[i] + shifted_x[i])) for i in range(m)]
+    rounded_q = [round(q, 4) for q in quantities]
+    total_tvp = round(sum(rounded_q[i] * closeness[i] for i in range(m)), 4)
+    total_cost = round(sum(rounded_q[i] * unit_prices[i] for i in range(m)), 2)
+    weighted_lead = round(sum(rounded_q[i] * lead_times[i] for i in range(m)) / total_demand, 2) if any(t > 1e-9 for t in lead_times) else None
+    hhi_raw = sum(((q / total_demand) * 100.0) ** 2 for q in rounded_q if q > 1e-3)
+    hhi = round(hhi_raw, 1)
+    band = "Diversified" if hhi < 5000.0 else ("Moderate Concentration" if hhi <= 7500.0 else "High Concentration")
+
+    return {
+        "is_feasible": True,
+        "closeness": closeness,
+        "unit_prices": unit_prices,
+        "lead_times": lead_times,
+        "min_quantities": min_quantities,
+        "max_capacities": max_capacities,
+        "total_demand": total_demand,
+        "max_share_percent": share_pct,
+        "budget_ceiling": budget_ceiling,
+        "max_weighted_lead_time": max_weighted_lead_time,
+        "quantities": rounded_q,
+        "shares_percent": [round((q / total_demand) * 100.0, 2) for q in rounded_q],
+        "total_tvp": total_tvp,
+        "total_cost": total_cost,
+        "weighted_lead_time": weighted_lead,
+        "hhi": hhi,
+        "concentration_band": band,
+    }
+
+
 def _to_average_ranks(values):
     n = len(values)
     indexed = sorted(((v, i) for i, v in enumerate(values)), key=lambda x: x[0])
@@ -778,6 +956,21 @@ def main():
         "high_risk_supplier": high_risk_res
     }
     print(f"Phase 3 Diagnostics: Expert3 Divergence = {div_g3['divergence_index']} ({div_g3['bias_alert_level']}), LowRisk = {low_risk_res['risk_score']}, HighRisk = {high_risk_res['risk_score']}")
+
+    # Phase 4 Multi-Sourcing LP Order Allocation Benchmark (4 suppliers with diversification + budget + lead time constraints)
+    lp_res = solve_order_allocation_lp(
+        closeness=[0.86, 0.72, 0.58, 0.44],
+        unit_prices=[140.0, 112.0, 96.0, 88.0],
+        lead_times=[14.0, 9.0, 6.0, 12.0],
+        min_quantities=[100.0, 50.0, 0.0, 0.0],
+        max_capacities=[600.0, 500.0, 450.0, 400.0],
+        total_demand=1000.0,
+        max_share_percent=45.0,
+        budget_ceiling=116000.0,
+        max_weighted_lead_time=10.5,
+    )
+    benchmarks["phase4_order_allocation_lp"] = lp_res
+    print(f"Phase 4 Order Allocation LP: Quantities = {lp_res['quantities']}, TVP = {lp_res['total_tvp']}, Cost = {lp_res['total_cost']}, HHI = {lp_res['hhi']}")
 
     # Save to JSON
     out_dir = Path("tools/verify")

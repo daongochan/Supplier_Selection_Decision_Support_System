@@ -29,6 +29,9 @@ public static class AuditActions
     public const string GenerateAiOverrideDraft = "Draft AI Override Justification";
     public const string ExtractAiRfqScores = "Extract AI RFQ Scores";
     public const string SuggestAiAhpMatrix = "Suggest AI AHP Matrix";
+    public const string SimulateOrderAllocation = "Simulate Order Allocation";
+    public const string RecordPostContractReview = "Record Post-Contract Review";
+    public const string ExportAuditLogs = "Export Audit Logs";
     public const string LoginSuccess = "Login Success";
     public const string LoginFailed = "Login Failed";
 
@@ -61,6 +64,9 @@ public static class AuditActions
         GenerateAiOverrideDraft,
         ExtractAiRfqScores,
         SuggestAiAhpMatrix,
+        SimulateOrderAllocation,
+        RecordPostContractReview,
+        ExportAuditLogs,
         LoginSuccess,
         LoginFailed
     };

@@ -64,4 +64,7 @@ public partial class User
 
     [InverseProperty("GeneratedByNavigation")]
     public virtual ICollection<Report> Reports { get; set; } = new List<Report>();
+
+    [InverseProperty("ReviewedByNavigation")]
+    public virtual ICollection<PostContractReview> PostContractReviews { get; set; } = new List<PostContractReview>();
 }

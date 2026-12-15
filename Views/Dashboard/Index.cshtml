@@ -807,7 +807,7 @@ else
     <script src="~/lib/chartjs/chart.umd.min.js" asp-append-version="true"></script>
 
     <!-- Embedded Dashboard Data Payloads -->
-    <script>
+    <script nonce="@Context.GetCspNonce()">
         window.dashboardBatchData = {
             labels: @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.BatchStatusDistribution.Labels)),
             values: @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.BatchStatusDistribution.Values)),

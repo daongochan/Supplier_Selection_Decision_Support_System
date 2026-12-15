@@ -492,6 +492,85 @@
     }
 </section>
 
+<!-- =========================================================
+     POST-CONTRACT EXECUTION KPI FEEDBACK
+     ========================================================= -->
+<section class="scorecard-panel" aria-labelledby="supplier-postcontract-title">
+    <div class="scorecard-panel-header">
+        <div>
+            <h2 id="supplier-postcontract-title" class="scorecard-panel-title">Post-Contract Execution KPI History</h2>
+            <p class="scorecard-panel-subtitle">Actual delivery, quality acceptance, and price compliance audits feeding into risk calibration</p>
+        </div>
+        @if (Model.PostContractReviewCount > 0 && Model.AveragePostContractKpi.HasValue)
+        {
+            <span class="kpi-meta-pill @(Model.AveragePostContractKpi.Value >= 85m ? "pill-green" : "pill-amber")">
+                Avg KPI: @Model.AveragePostContractKpi.Value.ToString("0.00") / 100 (@Model.PostContractReviewCount review(s))
+            </span>
+        }
+    </div>
+
+    @if (!Model.PostContractSchemaAvailable)
+    {
+        <div class="scorecard-empty-box">
+            <i class="bi bi-database-exclamation"></i>
+            <p>Post-contract KPI tracking table is awaiting database patch migration.</p>
+        </div>
+    }
+    else if (Model.PostContractReviews.Any())
+    {
+        <div class="scorecard-table-card">
+            <div tabindex="0"
+                 role="region"
+                 aria-labelledby="supplier-postcontract-caption"
+                 class="scorecard-table-region">
+                <table class="data-table scorecard-responsive-table">
+                    <caption id="supplier-postcontract-caption" class="sr-only">
+                        Recorded post-contract execution KPI audits for @Model.SupplierName
+                    </caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Batch</th>
+                            <th scope="col">OTD</th>
+                            <th scope="col">Quality</th>
+                            <th scope="col">Price</th>
+                            <th scope="col">Service</th>
+                            <th scope="col">Overall KPI</th>
+                            <th scope="col">Reviewed At</th>
+                            <th scope="col">Notes</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rev in Model.PostContractReviews)
+                        {
+                            <tr>
+                                <th scope="row" data-label="Batch">
+                                    <span class="supplier-code-badge">@rev.BatchCode</span>
+                                </th>
+                                <td data-label="OTD">@rev.OnTimeDeliveryRate.ToString("0.0")%</td>
+                                <td data-label="Quality">@rev.QualityAcceptanceRate.ToString("0.0")%</td>
+                                <td data-label="Price">@rev.PriceComplianceRate.ToString("0.0")%</td>
+                                <td data-label="Service">@rev.ServiceResponsivenessScore.ToString("0.0") / 10</td>
+                                <td data-label="Overall KPI">
+                                    <strong>@rev.OverallKpiScore.ToString("0.00") / 100</strong>
+                                </td>
+                                <td data-label="Reviewed At">@rev.ReviewedAt.ToString("dd/MM/yyyy")</td>
+                                <td data-label="Notes">@(string.IsNullOrWhiteSpace(rev.ReviewNotes) ? "—" : rev.ReviewNotes)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="scorecard-empty-box">
+            <i class="bi bi-clipboard2-pulse"></i>
+            <p>No post-contract delivery KPI reviews have been recorded for this vendor yet.</p>
+        </div>
+    }
+</section>
+
 @section Scripts {
     @if (Model.TrendPoints.Any())
     {

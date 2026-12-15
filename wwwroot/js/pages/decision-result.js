@@ -904,6 +904,244 @@
         }
     }
 
+    function initOrderAllocationOptimizer() {
+        const form = document.getElementById("orderAllocForm");
+        const initialScript = document.getElementById("orderAllocInitialJson");
+        const defaultScript = document.getElementById("orderAllocDefaultJson");
+        if (!form || !defaultScript) return;
+
+        let defaultReq = null;
+        let currentResult = null;
+        try {
+            defaultReq = JSON.parse(defaultScript.textContent || "null");
+            currentResult = initialScript ? JSON.parse(initialScript.textContent || "null") : null;
+        } catch {
+            return;
+        }
+
+        const demandInput = document.getElementById("allocDemandInput");
+        const shareInput = document.getElementById("allocShareInput");
+        const budgetInput = document.getElementById("allocBudgetInput");
+        const solveBtn = document.getElementById("orderAllocSolveBtn");
+        const csvBtn = document.getElementById("orderAllocCsvBtn");
+        const statusEl = document.getElementById("orderAllocStatus");
+        const tvpEl = document.getElementById("allocTvpVal");
+        const retentionEl = document.getElementById("allocTvpRetention");
+        const costEl = document.getElementById("allocCostVal");
+        const costDeltaEl = document.getElementById("allocCostDelta");
+        const countEl = document.getElementById("allocCountVal");
+        const weightedCcEl = document.getElementById("allocWeightedCcVal");
+        const hhiEl = document.getElementById("allocHhiVal");
+        const hhiBandEl = document.getElementById("allocHhiBand");
+        const tbody = document.getElementById("orderAllocTableBody");
+
+        function collectRequestPayload() {
+            const demand = Math.max(1, Number(demandInput?.value || defaultReq.totalDemand || 1000));
+            const sharePct = Math.min(100, Math.max(5, Number(shareInput?.value || 100)));
+            const budgetRaw = budgetInput?.value?.trim();
+            const budgetVal = budgetRaw ? Number(budgetRaw) : null;
+
+            const suppliers = [];
+            if (tbody) {
+                tbody.querySelectorAll("tr[data-supplier-id]").forEach(function (tr) {
+                    const supplierId = Number(tr.getAttribute("data-supplier-id"));
+                    const baseSup = (defaultReq.suppliers || []).find(s => s.supplierId === supplierId);
+                    if (!baseSup) return;
+
+                    const priceVal = Math.max(0, Number(tr.querySelector(".js-alloc-price")?.value ?? baseSup.unitPrice));
+                    const minVal = Math.max(0, Number(tr.querySelector(".js-alloc-min")?.value ?? baseSup.minQuantity));
+                    const capVal = Math.max(0, Number(tr.querySelector(".js-alloc-cap")?.value ?? baseSup.maxCapacity));
+
+                    suppliers.push({
+                        supplierId: baseSup.supplierId,
+                        supplierCode: baseSup.supplierCode,
+                        supplierName: baseSup.supplierName,
+                        rankNo: baseSup.rankNo,
+                        closenessCoefficient: baseSup.closenessCoefficient,
+                        unitPrice: priceVal,
+                        leadTimeDays: baseSup.leadTimeDays || 0,
+                        minQuantity: minVal,
+                        maxCapacity: capVal
+                    });
+                });
+            }
+
+            return {
+                totalDemand: demand,
+                maxSupplierSharePercent: sharePct,
+                budgetCeiling: budgetVal !== null && Number.isFinite(budgetVal) && budgetVal > 0 ? budgetVal : null,
+                suppliers: suppliers
+            };
+        }
+
+        function renderResult(res) {
+            if (!res) return;
+            currentResult = res;
+
+            if (!res.isFeasible) {
+                if (statusEl) {
+                    statusEl.textContent = "Infeasible constraints: " + (res.infeasibilityReason || "Adjust demand, capacity, or diversification cap.");
+                }
+                if (tbody) {
+                    tbody.querySelectorAll("tr[data-supplier-id]").forEach(function (tr) {
+                        const qtyCell = tr.querySelector(".js-alloc-qty");
+                        const shareCell = tr.querySelector(".js-alloc-share");
+                        const costCell = tr.querySelector(".js-alloc-line-cost");
+                        const bindCell = tr.querySelector(".js-alloc-binding");
+                        if (qtyCell) qtyCell.textContent = "0.00";
+                        if (shareCell) shareCell.textContent = "0.0%";
+                        if (costCell) costCell.textContent = "0.00";
+                        if (bindCell) {
+                            bindCell.replaceChildren();
+                            const badge = document.createElement("span");
+                            badge.className = "status-pill status-draft";
+                            badge.textContent = "Infeasible";
+                            bindCell.appendChild(badge);
+                        }
+                    });
+                }
+                return;
+            }
+
+            if (tvpEl) tvpEl.textContent = Number(res.totalValueOfPurchasing || 0).toFixed(2);
+            if (retentionEl) retentionEl.textContent = Number(res.tvpRetentionPercent || 0).toFixed(1) + "% vs #1 single-source";
+            if (costEl) costEl.textContent = Number(res.totalProcurementCost || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            if (costDeltaEl) {
+                const delta = Number(res.costDeltaVsSingleSource || 0);
+                const sign = delta > 0 ? "+" : "";
+                costDeltaEl.textContent = "Delta vs #1: " + sign + delta.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            }
+            if (countEl) countEl.textContent = String(res.activeSuppliersAwarded || 0);
+            if (weightedCcEl) weightedCcEl.textContent = Number(res.weightedAverageCloseness || 0).toFixed(4);
+            if (hhiEl) hhiEl.textContent = Number(res.herfindahlHirschmanIndex || 0).toFixed(1);
+            if (hhiBandEl) hhiBandEl.textContent = res.concentrationBand || "";
+
+            if (tbody && Array.isArray(res.allocations)) {
+                res.allocations.forEach(function (item) {
+                    const tr = tbody.querySelector('tr[data-supplier-id="' + item.supplierId + '"]');
+                    if (!tr) return;
+
+                    const qtyCell = tr.querySelector(".js-alloc-qty");
+                    const shareCell = tr.querySelector(".js-alloc-share");
+                    const costCell = tr.querySelector(".js-alloc-line-cost");
+                    const bindCell = tr.querySelector(".js-alloc-binding");
+
+                    if (qtyCell) {
+                        qtyCell.replaceChildren();
+                        const strong = document.createElement("strong");
+                        strong.textContent = Number(item.allocatedQuantity || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                        qtyCell.appendChild(strong);
+                    }
+                    if (shareCell) {
+                        shareCell.textContent = Number(item.allocatedSharePercent || 0).toFixed(1) + "%";
+                    }
+                    if (costCell) {
+                        costCell.textContent = Number(item.lineCost || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    }
+                    if (bindCell) {
+                        bindCell.replaceChildren();
+                        const badge = document.createElement("span");
+                        badge.className = "status-pill " + (item.allocatedQuantity > 0 ? "status-completed" : "status-draft");
+                        badge.textContent = item.bindingStatus || "Not Awarded";
+                        bindCell.appendChild(badge);
+                    }
+                });
+            }
+
+            if (statusEl) {
+                statusEl.textContent = "Optimal split found across " + res.activeSuppliersAwarded + " supplier(s) · HHI " + Number(res.herfindahlHirschmanIndex || 0).toFixed(1) + " (" + res.concentrationBand + ").";
+            }
+        }
+
+        async function runSolve() {
+            const url = form.getAttribute("data-alloc-url");
+            if (!url || !solveBtn) return;
+
+            const payload = collectRequestPayload();
+            const tokenInput = form.querySelector('input[name="__RequestVerificationToken"]');
+            solveBtn.disabled = true;
+            if (statusEl) statusEl.textContent = "Solving Multi-Sourcing Linear Programming model...";
+
+            try {
+                const headers = {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json"
+                };
+                if (tokenInput) {
+                    headers["RequestVerificationToken"] = tokenInput.value;
+                }
+
+                const resp = await fetch(url, {
+                    method: "POST",
+                    headers: headers,
+                    credentials: "same-origin",
+                    body: JSON.stringify(payload)
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    if (statusEl) statusEl.textContent = data.message || "Unable to optimize order allocation.";
+                    return;
+                }
+                renderResult(data);
+            } catch {
+                if (statusEl) statusEl.textContent = "Network error communicating with LP optimization endpoint.";
+            } finally {
+                solveBtn.disabled = false;
+            }
+        }
+
+        form.addEventListener("submit", function (event) {
+            event.preventDefault();
+            runSolve();
+        });
+
+        form.querySelectorAll(".order-alloc-preset-btn").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                const preset = btn.getAttribute("data-share-preset");
+                if (shareInput && preset) {
+                    shareInput.value = preset;
+                    runSolve();
+                }
+            });
+        });
+
+        if (csvBtn) {
+            csvBtn.addEventListener("click", function () {
+                if (!currentResult || !currentResult.isFeasible || !Array.isArray(currentResult.allocations)) return;
+                function safeCsv(v) {
+                    let s = String(v == null ? "" : v);
+                    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                    return '"' + s.replace(/"/g, '""') + '"';
+                }
+                const rows = [
+                    ["SupplierCode", "SupplierName", "Rank", "CC", "UnitPrice", "AllocatedQty", "SharePercent", "LineCost", "BindingStatus"]
+                ];
+                currentResult.allocations.forEach(function (a) {
+                    rows.push([
+                        a.supplierCode,
+                        a.supplierName,
+                        a.rankNo,
+                        a.closenessCoefficient,
+                        a.unitPrice,
+                        a.allocatedQuantity,
+                        a.allocatedSharePercent,
+                        a.lineCost,
+                        a.bindingStatus
+                    ]);
+                });
+                const csvContent = rows.map(r => r.map(safeCsv).join(",")).join("\n");
+                const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = "order_allocation_split.csv";
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(link.href);
+            });
+        }
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initApprovalForm();
         initSensitivityChart();
@@ -912,5 +1150,6 @@
         initCrossMethodTabs();
         initCrossMethodChart();
         initAiDecisionCopilot();
+        initOrderAllocationOptimizer();
     });
 })();

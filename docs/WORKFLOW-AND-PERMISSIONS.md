@@ -55,13 +55,17 @@ stateDiagram-v2
 | **TOPSIS Workspace (`GET /TOPSIS`)** | Read | — | Read | — |
 | **Decision & Approval (`GET /DecisionResult`)** | Read | Read | Read | Read |
 | **Approve / Reject / Re-evaluate (`POST /DecisionResult/*`)** | Execute | — | — | Execute |
+| **Order Allocation LP Simulation (`POST /DecisionResult/AllocateOrder`)** | Execute | Execute | Execute | Execute |
+| **Post-Contract KPI Review (`POST /DecisionResult/RecordPostContractReview`)** | Execute | Execute | — | Execute |
 | **AI Decision Brief (`POST /DecisionResult/GenerateAiBrief`)** | Execute | Execute | Execute | Execute |
 | **AI Override Draft (`POST /DecisionResult/GenerateOverrideDraft`)** | Execute | — | — | Execute |
 | **AI RFQ Score Extractor (`POST /Evaluation/AiExtractRfq`)** | Execute | Execute | Execute | — |
 | **AI AHP Priority Coach (`POST .../AHP/AiSuggest`)** | Execute | — | Execute | — |
 | **Reports (`/Report/*`)** | Generate & Download | — | — | Generate & Download |
 | **User Management (`/User/*`)** | Full CRUD | — | — | — |
-| **Audit Logs (`/AuditLog`)** | Read | — | — | — |
+| **Audit Logs & Export (`/AuditLog`, `ExportCsv`, `ExportExcel`)** | Read & Export | — | — | — |
+| **Topbar Notifications & UI Language (`GET /Notifications/Pending`, `POST /Account/SetLanguage`)** | All signed-in | All signed-in | All signed-in | All signed-in |
+| **Integration REST API (`/api/v1/*`)** | Auth / API Key | Auth / API Key | Auth / API Key | Auth / API Key |
 
 ---
 
@@ -105,3 +109,16 @@ All mutations to a batch or its child tables follow a unified protocol via `Batc
   - All AI advisory endpoints require CSRF validation (`[ValidateAntiForgeryToken]`), honor role `[Authorize]` gates, log structured usage via `AuditActions` (`GenerateAiDecisionBrief`, `GenerateAiOverrideDraft`, `ExtractAiRfqScores`, `SuggestAiAhpMatrix`), and never commit scores, weights, or approvals without explicit user submission.
 - **Zero-Key Analytical Parity:**
   - Evaluator consensus divergence ($D_k$), AHP transitivity cycle checks, and supplier OLS trend + risk scoring (`0..100`) run 100% locally in deterministic C# services without external network dependencies.
+
+---
+
+## 7. Multi-Sourcing Allocation, Post-Contract Governance & Enterprise Integrations (v1.9.0)
+
+- **Multi-Sourcing LP Simulator (`OrderAllocationService`):**
+  - Any signed-in reviewer on `/DecisionResult` can run `POST /DecisionResult/AllocateOrder` with demand, per-supplier floor/capacity bounds, maximum share cap (`MaxSupplierSharePercent`), budget ceiling, and weighted lead-time cap. Every simulation is logged under `AuditActions.SimulateOrderAllocation`.
+- **Post-Contract KPI Reviews (`PostContractReviews`):**
+  - Once an evaluation batch reaches `Completed`, `Administrator`, `Manager`, and `PurchasingStaff` can submit post-contract execution metrics (`OTD`, `Quality`, `Price Compliance`, `Service Responsiveness`) via `POST /DecisionResult/RecordPostContractReview` (logged under `AuditActions.RecordPostContractReview` and protected by trigger `TR_PostContractReviews_ValidateCompletedBatch`), feeding back into `/Supplier/Details/{id}` risk scoring.
+- **Enterprise Integrations, Exports & Security Hardening:**
+  - `OutboundWebhookDispatcher` signs webhook payloads (`X-DSS-Signature-256`) using HMAC-SHA256 for lifecycle events when enabled via `Webhooks:Enabled`.
+  - `/AuditLog/ExportCsv` and `/AuditLog/ExportExcel` are restricted to `Administrator`, enforce formula-injection neutralization (`SanitizeSpreadsheetCell`), log `AuditActions.ExportAuditLogs`, and inherit `FromDate`/`ToDate` filtering.
+  - Per-request Base64Url CSP nonces (`CspExtensions`), `Clear-Site-Data` on `POST /Account/Logout`, `IDistributedCache` backing for login lockout/dashboard summaries, `App_Data/keys` DataProtection key persistence, Topbar notifications (`GET /Notifications/Pending`), and cookie-based `EN | VI` localization (`SupplierSelectionDSS.Lang`, defaulting to `en`) harden production readiness.

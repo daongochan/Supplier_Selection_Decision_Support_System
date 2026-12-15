@@ -60,6 +60,9 @@ public partial class Supplier
     [InverseProperty("Supplier")]
     public virtual ICollection<TopsisResult> TopsisResults { get; set; } = new List<TopsisResult>();
 
+    [InverseProperty("Supplier")]
+    public virtual ICollection<PostContractReview> PostContractReviews { get; set; } = new List<PostContractReview>();
+
     [ForeignKey("SupplierId")]
     [InverseProperty("Suppliers")]
     public virtual ICollection<EvaluationBatch> Batches { get; set; } = new List<EvaluationBatch>();
