@@ -111,7 +111,7 @@ public class HealthReadinessAndCorrelationTests
         apiBody.Should().Contain("\"status\":\"Unhealthy\"");
 
         using var doc = JsonDocument.Parse(apiBody);
-        doc.RootElement.GetProperty("version").GetString().Should().Be("1.9.0");
+        doc.RootElement.GetProperty("version").GetString().Should().Be("1.9.1");
         doc.RootElement.GetProperty("subsystems").GetProperty("aiCopilot").GetString().Should().Be("Offline");
         doc.RootElement.GetProperty("subsystems").GetProperty("webhooks").GetString().Should().Be("Disabled");
     }

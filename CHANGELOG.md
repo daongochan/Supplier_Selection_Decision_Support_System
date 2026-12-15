@@ -4,7 +4,7 @@ Toàn bộ các thay đổi quan trọng về kiến trúc, thuật toán, bảo
 
 ---
 
-## [1.9.1-remediation] - 2026-12-16 (Local Working Branch `fix/decision-integrity-and-readiness`)
+## [1.9.1] - 2026-12-15 (Merged via PR #22)
 
 ### Phase 1 — Decision Integrity, Snapshot Traceability, Contract KPI Governance & Quantized LP Order Allocation (`F01`, `F02`, `F03`, `F06`)
 

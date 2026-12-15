@@ -1,6 +1,6 @@
 # UAT Scenarios, Operational Runbooks & Disaster Recovery Guide
 
-- **Baseline / Remediation Branch:** `fix/decision-integrity-and-readiness` (built on `v1.9.0` commit `e9e593e57b69826f1237227861bf0386e15ea565`)
+- **Release / Branch:** `v1.9.1` · `main` (merged via PR #22 from `fix/decision-integrity-and-readiness`, baseline `v1.9.0` commit `e9e593e57b69826f1237227861bf0386e15ea565`)
 - **Automated UAT Suite:** [BusinessUatScenarioSuiteTests.cs](../../SupplierSelectionDSS.Tests/Integration/BusinessUatScenarioSuiteTests.cs) (**23/23 PASS**, `0 Skipped`, `0 Failed`)
 - **Load Test Harness:** [run_load_test.py](../../tools/perf/run_load_test.py)
 - **Full DR Drill Tool:** [test_dr_drill.py](../../tools/verify/test_dr_drill.py)

@@ -156,7 +156,7 @@ public class EnterpriseSecurityCspAndApiTests : IClassFixture<EnterpriseSecurity
         healthResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var healthJson = JsonDocument.Parse(await healthResp.Content.ReadAsStringAsync()).RootElement;
         healthJson.GetProperty("status").GetString().Should().Be("Healthy");
-        healthJson.GetProperty("version").GetString().Should().Be("1.9.0");
+        healthJson.GetProperty("version").GetString().Should().Be("1.9.1");
 
         var unauthorizedBatches = await client.GetAsync("/api/v1/batches");
         unauthorizedBatches.StatusCode.Should().Be(HttpStatusCode.Unauthorized);

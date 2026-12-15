@@ -43,7 +43,7 @@ public class IntegrationApiController : ControllerBase
             return Ok(new
             {
                 status = "Healthy",
-                version = "1.9.0",
+                version = "1.9.1",
                 timestampUtc = DateTime.UtcNow
             });
         }
@@ -52,7 +52,7 @@ public class IntegrationApiController : ControllerBase
         var payload = new
         {
             status = readiness.Status,
-            version = "1.9.0",
+            version = "1.9.1",
             database = readiness.IsReady ? "Ready" : "Unavailable",
             reason = readiness.Reason,
             subsystems = readiness.Subsystems,
