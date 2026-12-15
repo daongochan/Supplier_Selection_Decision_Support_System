@@ -49,11 +49,12 @@
 | **Master Data** | Quản lý nhà cung cấp, nhóm hàng, tiêu chí; tìm kiếm, lọc, liên kết nhà cung cấp với nhóm hàng |
 | **Evaluation Batches** | Thiết lập ít nhất 2 nhà cung cấp và 2 tiêu chí; quản lý các trạng thái `Draft`, `Evaluating`, `Completed`, `Cancelled` |
 | **Evaluation Matrix** | Nhập điểm dạng bảng, kiểm tra giá trị theo đơn vị đo, kiểm soát dữ liệu thiếu và thay đổi |
-| **AHP Workspace** | Thang Saaty 1/9–9; ma trận nghịch đảo; trọng số RGMM; các chỉ số `CI`, `RI`, `CR` |
-| **TOPSIS Workspace** | Chuẩn hóa vector; ma trận có trọng số; PIS/NIS; khoảng cách Euclid; `CC` và thứ hạng |
+| **AHP Workspace** | Thang Saaty 1/9–9; ma trận nghịch đảo; trọng số RGMM & Group AHP (AIJ); các chỉ số `CI`, `RI`, `CR` |
+| **TOPSIS Workspace** | Chuẩn hóa vector; ma trận có trọng số; PIS/NIS; khoảng cách Euclid; `CC`, đối chiếu Entropy/VIKOR và thứ hạng |
 | **Sensitivity Analysis** | Biến thiên trọng số từng tiêu chí ±10% / ±20%; theo dõi thay đổi nhà cung cấp dẫn đầu trong các kịch bản |
-| **Approval & History** | Phê duyệt / từ chối / yêu cầu đánh giá lại; bắt buộc giải trình nếu chọn ngoài hạng 1; lưu snapshot theo vòng |
-| **Reporting & Audit** | Xuất PDF / Excel; lưu lịch sử báo cáo và nhật ký thao tác; kiểm soát quyền tải xuống |
+| **Approval & History** | Phê duyệt / từ chối / đánh giá lại; giải trình chọn ngoài hạng 1; kiểm chứng lineage và snapshot theo vòng |
+| **Allocation & Post-Contract** | Phân bổ đơn hàng rời rạc (Branch-and-Bound LP, HHI); xác nhận giao hợp đồng & chấm KPI hậu hợp đồng |
+| **Reporting & Integration** | Xuất PDF / Excel; Health readiness probes; Webhook Transactional Outbox HMAC-SHA256 & REST API `/api/v1/*` (`Offline` AI mặc định) |
 
 ### Quy trình hỗ trợ ra quyết định
 
@@ -326,8 +327,8 @@ Pipeline [Build and Test](.github/workflows/ci.yml) thực hiện kiểm tra sch
 dotnet build SupplierSelectionDSS.slnx --configuration Release
 dotnet test SupplierSelectionDSS.slnx --configuration Release
 
-# Đối chiếu công thức AHP/TOPSIS bằng Python
-python tools/verify/verify_mcdm.py
+# Đối chiếu công thức AHP/TOPSIS/LP bằng Python
+python tools/verify/verify_mcdm.py --check
 
 # Xác minh đồng bộ schema và các script SQL
 python tools/verify/verify_schema_sync.py
@@ -349,14 +350,16 @@ Xem [QA test matrix](docs/qa/TEST_MATRIX.md) và [Performance](docs/PERFORMANCE.
 
 ~~~text
 .
-├── Controllers/                 # HTTP endpoints, route & role checks
+├── Constants/                   # Audit actions & integration API scopes
+├── Controllers/                 # HTTP & REST integration API endpoints
 ├── Views/                       # Razor UI
-├── Models/                      # ViewModels, DTOs
-├── Services/                    # Business logic + AHP/TOPSIS engines
+├── Models/                      # ViewModels, DTOs & Options
+├── Services/                    # Business logic, MCDM, LP & Post-Contract engines
 ├── Domain/                      # Batch state rules
 ├── Data/                        # EF Core entities & ApplicationDbContext
-├── Infrastructure/Exports/      # PDF / Excel exporters
-├── database/                    # Schema, seed, patches, production runner
+├── Infrastructure/              # Exports, Health, Webhooks, Security & Middleware
+├── Web/                         # CSP nonce headers & UI localization
+├── database/                    # Schema (26 tables), seed, patches, production runner
 ├── tools/
 │   ├── demo/                    # DemoSeeder & SQL demo verification
 │   ├── verify/                  # Mathematical / SQL verification scripts

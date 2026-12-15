@@ -196,7 +196,7 @@ public class DatabaseReadinessProbe : IHealthCheck
         var payload = new
         {
             status = "Alive",
-            version = "1.9.0",
+            version = "1.9.1",
             timestampUtc = DateTime.UtcNow
         };
         return context.Response.WriteAsync(JsonSerializer.Serialize(payload, JsonOptions));
@@ -215,7 +215,7 @@ public class DatabaseReadinessProbe : IHealthCheck
         var payload = new
         {
             status = report.Status == HealthStatus.Healthy ? "Healthy" : "Unhealthy",
-            version = "1.9.0",
+            version = "1.9.1",
             database = report.Status == HealthStatus.Healthy ? "Ready" : "Unavailable",
             reason = entry.Description ?? (report.Status == HealthStatus.Healthy ? "Ready" : "Unavailable"),
             subsystems,

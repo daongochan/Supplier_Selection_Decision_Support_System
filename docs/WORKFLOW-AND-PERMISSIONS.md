@@ -2,9 +2,9 @@
 
 **Repository:** `https://github.com/daongochan/Supplier_Selection_Decision_Support_System`
 
-**Branch:** `fix/decision-integrity-and-readiness`
+**Version:** `v1.9.1` (`main`)
 
-**Updated:** 2026-12-16 (v1.9.1 Audit Remediation)
+**Updated:** 2026-12-15 (PR #22 Merged — v1.9.1 Audit Remediation)
 
 ---
 
