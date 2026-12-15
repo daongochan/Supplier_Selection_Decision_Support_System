@@ -217,7 +217,9 @@ def main() -> int:
             ["-h", "-1", "-W", "-s", "|", "-Q", "SET NOCOUNT ON; SELECT COUNT(*) FROM BatchRoundSnapshots WHERE SnapshotType = N'FinalApproval' AND SnapshotData LIKE N'%DR-B01%';"],
             db_name=restored_db,
         )
-        snap_count = int([ln.strip() for ln in verify_out.splitlines() if ln.strip() and not ln.strip().startswith("(")][0])
+        digit_lines = [ln.strip() for ln in verify_out.splitlines() if ln.strip().isdigit()]
+        assert digit_lines, f"Missing numeric snapshot count in sqlcmd output:\n{verify_out}"
+        snap_count = int(digit_lines[0])
         assert snap_count == 1, f"Expected 1 FinalApproval snapshot for DR-B01, found {snap_count}"
 
         for name, expected_sha in expected_hashes.items():

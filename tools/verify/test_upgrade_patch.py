@@ -65,7 +65,14 @@ def git_show_text(spec: str) -> str:
 
 def query_single_row(db_name: str, sql: str) -> list[str]:
     _, out = run_sqlcmd(["-h", "-1", "-W", "-s", "|", "-Q", f"SET NOCOUNT ON; {sql}"], db_name=db_name)
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.strip().startswith("(")]
+    lines = [
+        ln.strip()
+        for ln in out.splitlines()
+        if ln.strip()
+        and not ln.strip().startswith("(")
+        and not ln.strip().lower().startswith("changed database context")
+        and not ln.strip().lower().startswith("sqlcmd:")
+    ]
     if not lines:
         raise RuntimeError(f"No rows returned from [{db_name}] for query:\n{sql}\nOutput:\n{out}")
     return [col.strip() for col in lines[0].split("|")]

@@ -75,29 +75,40 @@ jobs:
     name: SQL Server Integration, Migration, DR & Demo Verification
     runs-on: ubuntu-latest
 
-    services:
-      sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
-        env:
-          ACCEPT_EULA: 'Y'
-          MSSQL_SA_PASSWORD: 'YourStrong(!)Password2026'
-        ports:
-          - 1433:1433
-        options: >-
-          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'YourStrong(!)Password2026' -C -Q 'SELECT 1'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Ensure sqlcmd is on PATH
+      - name: Start SQL Server 2022 container & install sqlcmd wrapper
         shell: bash
-        run: echo "/opt/mssql-tools18/bin:/opt/mssql-tools/bin" >> "$GITHUB_PATH"
+        run: |
+          docker rm -f dss-sql >/dev/null 2>&1 || true
+          docker run -d --name dss-sql \
+            -e ACCEPT_EULA=Y \
+            -e "MSSQL_SA_PASSWORD=YourStrong(!)Password2026" \
+            -p 1433:1433 \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            mcr.microsoft.com/mssql/server:2022-latest
+
+          cat <<'EOF' | sudo tee /usr/local/bin/sqlcmd >/dev/null
+          #!/usr/bin/env bash
+          exec docker exec -u 0 -w "$(pwd)" dss-sql /opt/mssql-tools18/bin/sqlcmd "$@"
+          EOF
+          sudo chmod +x /usr/local/bin/sqlcmd
+
+          for i in $(seq 1 30); do
+            if sqlcmd -S localhost,1433 -U sa -P 'YourStrong(!)Password2026' -C -Q 'SELECT 1' >/dev/null 2>&1; then
+              echo "SQL Server container is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: SQL Server failed to become ready in time."
+          docker logs dss-sql || true
+          exit 1
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
@@ -114,6 +125,7 @@ jobs:
           DSS_TEST_SQL_SERVER: "localhost,1433"
           DSS_TEST_SQL_USER: "sa"
           DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
+          TMPDIR: ${{ runner.temp }}
         run: python3 -X utf8 tools/verify/test_production_runner.py
 
       - name: Verify idempotent v1.9.0 -> v1.9.1 upgrade patch & backup restore (F08)
@@ -122,6 +134,7 @@ jobs:
           DSS_TEST_SQL_USER: "sa"
           DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
           DSS_SQL_SERVER_TEMP_DIR: "/var/opt/mssql/data"
+          TMPDIR: ${{ runner.temp }}
         run: python3 -X utf8 tools/verify/test_upgrade_patch.py
 
       - name: Verify full Disaster Recovery drill (SQL + Reports + DataProtection)
@@ -130,6 +143,7 @@ jobs:
           DSS_TEST_SQL_USER: "sa"
           DSS_TEST_SQL_PASSWORD: "YourStrong(!)Password2026"
           DSS_SQL_SERVER_TEMP_DIR: "/var/opt/mssql/data"
+          TMPDIR: ${{ runner.temp }}
         run: python3 -X utf8 tools/verify/test_dr_drill.py
 
       - name: Run mandatory SQL Server integration tests
@@ -149,17 +163,24 @@ jobs:
           root = ET.parse(files[0]).getroot()
           ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
           counters = root.find(".//t:Counters", ns)
+          total = int(counters.attrib.get("total", 0))
           passed = int(counters.attrib.get("passed", 0))
           failed = int(counters.attrib.get("failed", 0))
           not_executed = int(counters.attrib.get("notExecuted", 0))
-          print(f"SQL TRX summary: passed={passed}, failed={failed}, notExecuted={not_executed}")
+          print(f"SQL TRX summary: total={total}, passed={passed}, failed={failed}, notExecuted={not_executed}")
+          assert total >= 10, f"Expected at least 10 SQL tests, got {total}"
           assert failed == 0, f"Expected 0 SQL failures, got {failed}"
           assert not_executed == 0, f"Expected 0 skipped SQL tests, got {not_executed}"
+          assert passed == total, f"Expected all {total} SQL tests to pass, got passed={passed}"
 
-          outcomes = {
-              r.attrib["testName"]: r.attrib.get("outcome", "")
-              for r in root.findall(".//t:UnitTestResult", ns)
-          }
+          outcomes = {}
+          for r in root.findall(".//t:UnitTestResult", ns):
+              raw_name = r.attrib["testName"]
+              short_name = raw_name.split("(")[0].split(".")[-1]
+              outcome = r.attrib.get("outcome", "")
+              outcomes[raw_name] = outcome
+              outcomes[short_name] = outcome
+
           required = [
               "SqlServer_F03_TriggersBlockChildMutations_WhenBatchIsCompletedOrCancelled_And_RowVersionDetectsConcurrentWrite",
               "SqlServer_F10_ConcurrentAdminDemotions_NeverLeaveZeroActiveAdministrators",
@@ -175,6 +196,7 @@ jobs:
           missing = [name for name in required if outcomes.get(name) != "Passed"]
           if missing:
               print("Missing or non-passing mandatory SQL tests:", missing)
+              print("Observed test names:", sorted(outcomes.keys()))
               sys.exit(1)
           print(f"Verified all {len(required)} mandatory SQL integration tests passed.")
           PY
@@ -182,11 +204,16 @@ jobs:
       - name: Provision, seed and verify isolated Demo database
         env:
           DSS_DEMO_CONNECTION_STRING: "Server=localhost,1433;Database=SupplierSelectionDSS_Demo;User Id=sa;Password=YourStrong(!)Password2026;TrustServerCertificate=True;MultipleActiveResultSets=True;Connect Timeout=30"
-          DSS_DEMO_REPORTS_DIR: "/tmp/dss_ci_demo_reports"
+          DSS_DEMO_REPORTS_DIR: "${{ runner.temp }}/dss_ci_demo_reports"
         run: |
-          mkdir -p /tmp/dss_ci_demo_reports
+          mkdir -p "$DSS_DEMO_REPORTS_DIR"
           (cd database/scripts && sqlcmd -S localhost,1433 -U sa -P 'YourStrong(!)Password2026' -C -b -v DatabaseName=SupplierSelectionDSS_Demo -i Run_Production.sql)
-          dotnet run --project tools/demo/DemoSeeder/DemoSeeder.csproj -c Release -- --seed --connection-string "$DSS_DEMO_CONNECTION_STRING"
+          dotnet run --project tools/demo/DemoSeeder/DemoSeeder.csproj -c Release --no-build -- --seed --connection-string "$DSS_DEMO_CONNECTION_STRING"
           dotnet test SupplierSelectionDSS.slnx --no-build --configuration Release --filter "FullyQualifiedName~DemoDatasetVerificationTests" --verbosity normal
           sqlcmd -S localhost,1433 -U sa -P 'YourStrong(!)Password2026' -C -b -d SupplierSelectionDSS_Demo -i tools/demo/verify_demo.sql
-          rm -rf /tmp/dss_ci_demo_reports
+          rm -rf "$DSS_DEMO_REPORTS_DIR"
+
+      - name: Stop and remove SQL Server container
+        if: always()
+        shell: bash
+        run: docker rm -f dss-sql >/dev/null 2>&1 || true
