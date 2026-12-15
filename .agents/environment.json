@@ -1,0 +1,3 @@
+{
+  "install": "dotnet restore SupplierSelectionDSS.slnx --nologo"
+}
