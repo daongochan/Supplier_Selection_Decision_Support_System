@@ -545,9 +545,12 @@ public class PostContractReviewService
 
                         if (existingByReq != null)
                         {
-                            if (existingByReq.BatchId == batchId &&
-                                existingByReq.DeliveryId == input.DeliveryId.Value &&
-                                string.Equals(existingByReq.ReviewPeriod, reviewPeriod, StringComparison.OrdinalIgnoreCase))
+                            if (IsMatchingIdempotentReview(
+                                existingByReq,
+                                batchId,
+                                input.DeliveryId.Value,
+                                reviewPeriod,
+                                clientRequestId))
                             {
                                 persisted = existingByReq;
                                 confirmedDelivery = existingByReq.Delivery;
@@ -597,15 +600,34 @@ public class PostContractReviewService
                         deliverySupplier = batch.Suppliers.FirstOrDefault(s => s.SupplierId == confirmedDelivery.SupplierId)
                             ?? throw new BusinessRuleException("Supplier on contract delivery does not belong to this batch.");
 
-                        var duplicatePeriodExists = await _context.PostContractReviews
+                        var existingByPeriod = await _context.PostContractReviews
                             .AsNoTracking()
-                            .AnyAsync(
+                            .Include(r => r.Supplier)
+                            .Include(r => r.Delivery)
+                            .FirstOrDefaultAsync(
                                 r => r.DeliveryId == confirmedDelivery.DeliveryId &&
                                      r.ReviewPeriod == reviewPeriod,
                                 cancellationToken);
 
-                        if (duplicatePeriodExists)
+                        if (existingByPeriod != null)
                         {
+                            if (IsMatchingIdempotentReview(
+                                existingByPeriod,
+                                batchId,
+                                input.DeliveryId.Value,
+                                reviewPeriod,
+                                clientRequestId))
+                            {
+                                persisted = existingByPeriod;
+                                confirmedDelivery = existingByPeriod.Delivery;
+                                deliverySupplier = existingByPeriod.Supplier;
+                                if (transaction != null)
+                                {
+                                    await transaction.CommitAsync(cancellationToken);
+                                }
+                                return;
+                            }
+
                             throw new BusinessRuleException(
                                 $"A verified post-contract KPI review has already been recorded for contract '{confirmedDelivery.ContractReference}' in period '{reviewPeriod}'.");
                         }
@@ -714,14 +736,22 @@ public class PostContractReviewService
                     .FirstOrDefaultAsync(r => r.ClientRequestId == clientRequestId, cancellationToken);
 
                 if (concurrentByReq != null &&
-                    concurrentByReq.BatchId == batchId &&
-                    concurrentByReq.DeliveryId == input.DeliveryId.Value &&
-                    string.Equals(concurrentByReq.ReviewPeriod, reviewPeriod, StringComparison.OrdinalIgnoreCase))
+                    IsMatchingIdempotentReview(
+                        concurrentByReq,
+                        batchId,
+                        input.DeliveryId.Value,
+                        reviewPeriod,
+                        clientRequestId))
                 {
                     persisted = concurrentByReq;
                     confirmedDelivery = concurrentByReq.Delivery;
                     deliverySupplier = concurrentByReq.Supplier;
                     createdNew = false;
+                }
+                else if (concurrentByReq != null)
+                {
+                    throw new BusinessRuleException(
+                        "Duplicate ClientRequestId was already used for a different contract review.");
                 }
                 else
                 {
@@ -792,6 +822,19 @@ public class PostContractReviewService
             }
         }
         return false;
+    }
+
+    private static bool IsMatchingIdempotentReview(
+        PostContractReview existing,
+        int batchId,
+        int deliveryId,
+        string reviewPeriod,
+        string clientRequestId)
+    {
+        return string.Equals(existing.ClientRequestId, clientRequestId, StringComparison.Ordinal) &&
+               existing.BatchId == batchId &&
+               existing.DeliveryId == deliveryId &&
+               string.Equals(existing.ReviewPeriod, reviewPeriod, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsUniqueConstraintViolation(DbUpdateException ex)
