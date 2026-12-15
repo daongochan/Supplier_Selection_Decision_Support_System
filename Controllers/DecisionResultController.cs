@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SupplierSelectionDSS.Constants;
 using SupplierSelectionDSS.Exceptions;
+using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Services;
 using SupplierSelectionDSS.Web.Extensions;
 using System.Security.Claims;
@@ -17,18 +18,24 @@ public class DecisionResultController : Controller
     private readonly DecisionResultService _service;
     private readonly AuditLogService _auditLogService;
     private readonly AiCopilotService? _aiCopilotService;
+    private readonly OrderAllocationService? _orderAllocationService;
+    private readonly PostContractReviewService? _postContractReviewService;
     private readonly ILogger<DecisionResultController> _logger;
 
     public DecisionResultController(
         DecisionResultService service,
         AuditLogService auditLogService,
         ILogger<DecisionResultController>? logger = null,
-        AiCopilotService? aiCopilotService = null)
+        AiCopilotService? aiCopilotService = null,
+        OrderAllocationService? orderAllocationService = null,
+        PostContractReviewService? postContractReviewService = null)
     {
         _service = service;
         _auditLogService = auditLogService;
         _logger = logger ?? NullLogger<DecisionResultController>.Instance;
         _aiCopilotService = aiCopilotService;
+        _orderAllocationService = orderAllocationService;
+        _postContractReviewService = postContractReviewService;
     }
 
 
@@ -710,5 +717,150 @@ public class DecisionResultController : Controller
         }
 
         return Ok(draft);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Route("EvaluationBatch/{batchId:int}/Result/AllocateOrder")]
+    public async Task<IActionResult> AllocateOrder(
+        int batchId,
+        [FromBody] OrderAllocationRequest? request)
+    {
+        if (batchId <= 0 || request == null)
+        {
+            return BadRequest(new { message = "Invalid order allocation request payload." });
+        }
+
+        var result = await _service.GetResultAsync(batchId);
+        if (result == null)
+        {
+            return NotFound(new { message = "Evaluation batch not found." });
+        }
+
+        if (!result.Ranking.Any())
+        {
+            return BadRequest(new { message = "TOPSIS results are not available for order allocation yet." });
+        }
+
+        var solver = _orderAllocationService ?? new OrderAllocationService();
+        if (request.Suppliers.Count == 0 && result.DefaultOrderAllocation != null)
+        {
+            request.Suppliers = result.DefaultOrderAllocation.Suppliers;
+        }
+        else
+        {
+            var rankingById = result.Ranking.ToDictionary(r => r.SupplierId);
+            request.Suppliers = request.Suppliers
+                .Where(s => rankingById.ContainsKey(s.SupplierId))
+                .Select(s =>
+                {
+                    var ranked = rankingById[s.SupplierId];
+                    return new OrderAllocationSupplierInput
+                    {
+                        SupplierId = s.SupplierId,
+                        SupplierCode = ranked.SupplierCode,
+                        SupplierName = ranked.SupplierName,
+                        RankNo = ranked.RankNo,
+                        ClosenessCoefficient = (double)ranked.ClosenessCoefficient,
+                        UnitPrice = s.UnitPrice,
+                        LeadTimeDays = s.LeadTimeDays,
+                        MinQuantity = s.MinQuantity,
+                        MaxCapacity = s.MaxCapacity
+                    };
+                })
+                .OrderBy(s => s.RankNo)
+                .ToList();
+        }
+
+        var allocation = solver.Solve(request);
+
+        var userId = User.GetUserId();
+        if (userId.HasValue && allocation.IsFeasible)
+        {
+            try
+            {
+                await _auditLogService.LogAsync(
+                    userId.Value,
+                    AuditLogService.Actions.SimulateOrderAllocation,
+                    "EvaluationBatches",
+                    batchId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        allocation.TotalDemand,
+                        allocation.MaxSupplierSharePercent,
+                        allocation.ActiveSuppliersAwarded,
+                        allocation.TotalValueOfPurchasing,
+                        allocation.TotalProcurementCost,
+                        allocation.HerfindahlHirschmanIndex
+                    }),
+                    $"Simulated Multi-Sourcing LP allocation ({allocation.ActiveSuppliersAwarded} supplier(s), HHI {allocation.HerfindahlHirschmanIndex:0.0}) for Batch #{batchId}.");
+            }
+            catch
+            {
+                // Audit failures must not block advisory allocation simulation
+            }
+        }
+
+        return Ok(allocation);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = UserRole.Administrator + "," + UserRole.Manager + "," + UserRole.PurchasingStaff)]
+    [Route("EvaluationBatch/{batchId:int}/Result/RecordPostContractReview")]
+    public async Task<IActionResult> RecordPostContractReview(
+        int batchId,
+        PostContractReviewInputModel input)
+    {
+        if (batchId <= 0)
+        {
+            return NotFound();
+        }
+
+        if (_postContractReviewService == null)
+        {
+            TempData["ErrorMessage"] = "Post-contract review service is unavailable.";
+            return RedirectToAction(nameof(Index), new { batchId });
+        }
+
+        var currentUserId = User.GetUserId();
+        try
+        {
+            var review = await _postContractReviewService.RecordReviewAsync(batchId, input, currentUserId);
+            try
+            {
+                await _auditLogService.LogAsync(
+                    currentUserId,
+                    AuditLogService.Actions.RecordPostContractReview,
+                    "PostContractReviews",
+                    review.ReviewId,
+                    null,
+                    JsonSerializer.Serialize(new
+                    {
+                        review.BatchId,
+                        review.SupplierCode,
+                        review.OnTimeDeliveryRate,
+                        review.QualityAcceptanceRate,
+                        review.PriceComplianceRate,
+                        review.ServiceResponsivenessScore,
+                        review.OverallKpiScore
+                    }),
+                    $"Recorded post-contract KPI review for {review.SupplierCode} in Batch #{batchId} (Overall KPI: {review.OverallKpiScore:0.00}).");
+            }
+            catch
+            {
+                // Non-fatal audit logging failure
+            }
+
+            TempData["SuccessMessage"] =
+                $"Recorded post-contract KPI feedback for {review.SupplierCode} ({review.OverallKpiScore:0.00}/100 overall KPI).";
+        }
+        catch (BusinessRuleException ex)
+        {
+            TempData["ErrorMessage"] = ex.Message;
+        }
+
+        return RedirectToAction(nameof(Index), new { batchId });
     }
 }

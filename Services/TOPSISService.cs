@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
 using SupplierSelectionDSS.Exceptions;
+using SupplierSelectionDSS.Infrastructure.Webhooks;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Constants;
 
@@ -14,18 +15,21 @@ public class TOPSISService
     private readonly ApplicationDbContext _context;
     private readonly TOPSISCalculationService _calculationService;
     private readonly SensitivityAnalysisService _sensitivityService;
+    private readonly IWebhookDispatcher? _webhookDispatcher;
     private readonly ILogger<TOPSISService> _logger;
 
     public TOPSISService(
         ApplicationDbContext context,
         TOPSISCalculationService calculationService,
         SensitivityAnalysisService sensitivityService,
-        ILogger<TOPSISService>? logger = null)
+        ILogger<TOPSISService>? logger = null,
+        IWebhookDispatcher? webhookDispatcher = null)
     {
         _context = context;
         _calculationService = calculationService;
         _sensitivityService = sensitivityService;
         _logger = logger ?? NullLogger<TOPSISService>.Instance;
+        _webhookDispatcher = webhookDispatcher;
     }
 
 
@@ -874,5 +878,12 @@ public class TOPSISService
                 throw;
             }
         });
+
+        if (_webhookDispatcher != null)
+        {
+            await _webhookDispatcher.DispatchAsync(
+                "topsis.calculated",
+                new { batchId, calculatedAtUtc = DateTime.UtcNow });
+        }
     }
 }

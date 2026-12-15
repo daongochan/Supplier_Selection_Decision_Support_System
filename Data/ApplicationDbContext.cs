@@ -38,6 +38,8 @@ public partial class ApplicationDbContext : DbContext
 
     public virtual DbSet<EvaluationScore> EvaluationScores { get; set; }
 
+    public virtual DbSet<PostContractReview> PostContractReviews { get; set; }
+
     public virtual DbSet<ProductGroup> ProductGroups { get; set; }
 
     public virtual DbSet<Report> Reports { get; set; }
@@ -339,6 +341,25 @@ public partial class ApplicationDbContext : DbContext
         modelBuilder.Entity<VwBatchRanking>(entity =>
         {
             entity.ToView("vw_BatchRanking");
+        });
+
+        modelBuilder.Entity<PostContractReview>(entity =>
+        {
+            entity.ToTable(tb => tb.HasTrigger("TR_PostContractReviews_ValidateCompletedBatch"));
+
+            entity.Property(e => e.ReviewedAt).HasDefaultValueSql("(sysdatetime())", "DF_PostContract_ReviewedAt");
+
+            entity.HasOne(d => d.Batch).WithMany(p => p.PostContractReviews)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_PostContractReviews_Batch");
+
+            entity.HasOne(d => d.Supplier).WithMany(p => p.PostContractReviews)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_PostContractReviews_Supplier");
+
+            entity.HasOne(d => d.ReviewedByNavigation).WithMany(p => p.PostContractReviews)
+                .OnDelete(DeleteBehavior.NoAction)
+                .HasConstraintName("FK_PostContractReviews_User");
         });
 
         OnModelCreatingPartial(modelBuilder);

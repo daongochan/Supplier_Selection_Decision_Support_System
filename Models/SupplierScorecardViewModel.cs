@@ -69,6 +69,20 @@ public class SupplierScorecardViewModel
     public List<string> RiskDrivers { get; set; } = new();
 
     public List<string> StrengthHighlights { get; set; } = new();
+
+    public bool PostContractSchemaAvailable { get; set; } = true;
+
+    public int PostContractReviewCount { get; set; }
+
+    public decimal? AveragePostContractKpi { get; set; }
+
+    public decimal? AverageOnTimeDeliveryRate { get; set; }
+
+    public decimal? AverageQualityAcceptanceRate { get; set; }
+
+    public decimal? AveragePriceComplianceRate { get; set; }
+
+    public List<PostContractReviewItemViewModel> PostContractReviews { get; set; } = new();
 }
 
 public class SupplierScorecardTrendPoint

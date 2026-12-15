@@ -1,3 +1,7 @@
+@{
+    var uiLang = DssUiLocalizer.GetLanguage(Context);
+    var returnUrl = $"{Context.Request.Path}{Context.Request.QueryString}";
+}
 <header class="app-topbar" role="banner">
 
     <div class="topbar-left">
@@ -16,13 +20,52 @@
                 SUPPLIER SELECTION DSS
             </span>
             <span class="topbar-title">
-                Decision Workspace
+                @DssUiLocalizer.T(Context, "Decision Workspace")
             </span>
         </div>
 
     </div>
 
     <div class="topbar-right">
+        <button type="button"
+                id="dssNotifTrigger"
+                class="topbar-icon-btn"
+                popovertarget="dssNotifPopover"
+                aria-expanded="false"
+                aria-label="@DssUiLocalizer.T(Context, "Workflow Notifications")">
+            <i class="bi bi-bell" aria-hidden="true"></i>
+            <span id="dssNotifCount" class="topbar-notif-badge" hidden>0</span>
+        </button>
+        <div id="dssNotifPopover"
+             class="topbar-notif-popover"
+             popover="auto"
+             aria-labelledby="dssNotifHeading">
+            <div class="topbar-notif-header">
+                <span id="dssNotifHeading">@DssUiLocalizer.T(Context, "Workflow Notifications")</span>
+            </div>
+            <div id="dssNotifList" class="topbar-notif-list">
+                <div class="topbar-notif-empty">Loading notifications...</div>
+            </div>
+        </div>
+
+        <form asp-controller="Account"
+              asp-action="SetLanguage"
+              method="post"
+              class="topbar-lang-form"
+              data-no-disable>
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="returnUrl" value="@returnUrl" />
+            <button type="submit"
+                    name="lang"
+                    value="en"
+                    class="topbar-lang-btn @(uiLang == "en" ? "active" : "")"
+                    aria-pressed="@(uiLang == "en" ? "true" : "false")">EN</button>
+            <button type="submit"
+                    name="lang"
+                    value="vi"
+                    class="topbar-lang-btn @(uiLang == "vi" ? "active" : "")"
+                    aria-pressed="@(uiLang == "vi" ? "true" : "false")">VI</button>
+        </form>
     </div>
 
 </header>

@@ -72,6 +72,14 @@ public class DecisionResultViewModel
         = new();
 
     public McdmCrossValidationResultViewModel? CrossValidation { get; set; }
+
+    public OrderAllocationRequest? DefaultOrderAllocation { get; set; }
+
+    public OrderAllocationResultViewModel? InitialOrderAllocation { get; set; }
+
+    public bool PostContractSchemaAvailable { get; set; } = true;
+
+    public List<PostContractReviewItemViewModel> PostContractReviews { get; set; } = new();
 }
 
 public class DecisionWhatIfPayloadViewModel

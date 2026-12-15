@@ -189,5 +189,41 @@ public class SupplierRiskScoringService
         {
             scorecard.RiskDrivers.Add("All tracked performance, stability, and peer benchmark indicators sit within nominal tolerance.");
         }
+
+        // Closed-loop adjustment from actual post-contract execution KPI reviews
+        if (scorecard.PostContractReviewCount > 0 && scorecard.AveragePostContractKpi.HasValue)
+        {
+            var avgKpi = (double)scorecard.AveragePostContractKpi.Value;
+            if (avgKpi < 75.0)
+            {
+                var penalty = (int)Math.Round(
+                    Math.Clamp((75.0 - avgKpi) / 35.0, 0.0, 1.0) * 15.0,
+                    MidpointRounding.AwayFromZero);
+                if (penalty > 0)
+                {
+                    scorecard.RiskScore = Math.Clamp(scorecard.RiskScore + penalty, 0, 100);
+                    scorecard.RiskDrivers.Insert(
+                        0,
+                        $"Post-contract KPI execution average ({avgKpi:0.0}/100 across {scorecard.PostContractReviewCount} review(s)) added +{penalty} risk pts.");
+                }
+            }
+            else if (avgKpi >= 90.0)
+            {
+                var credit = (int)Math.Round(
+                    Math.Clamp((avgKpi - 90.0) / 10.0, 0.0, 1.0) * 6.0,
+                    MidpointRounding.AwayFromZero);
+                if (credit > 0)
+                {
+                    scorecard.RiskScore = Math.Clamp(scorecard.RiskScore - credit, 0, 100);
+                    scorecard.StrengthHighlights.Insert(
+                        0,
+                        $"Strong post-contract delivery & quality fulfillment ({avgKpi:0.0}/100 across {scorecard.PostContractReviewCount} review(s)).");
+                }
+            }
+
+            scorecard.RiskBand = scorecard.RiskScore <= 32
+                ? "Low Risk"
+                : (scorecard.RiskScore <= 60 ? "Moderate Risk" : "High Risk");
+        }
     }
 }

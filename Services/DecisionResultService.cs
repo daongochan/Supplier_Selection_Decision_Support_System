@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Data.Entities;
 using SupplierSelectionDSS.Exceptions;
+using SupplierSelectionDSS.Infrastructure.Webhooks;
 using SupplierSelectionDSS.Models;
 using SupplierSelectionDSS.Constants;
 
@@ -14,6 +15,9 @@ public class DecisionResultService
     private readonly ApplicationDbContext _context;
     private readonly TOPSISService _topsisService;
     private readonly McdmCrossValidationService _crossValidationService;
+    private readonly OrderAllocationService _orderAllocationService;
+    private readonly PostContractReviewService? _postContractReviewService;
+    private readonly IWebhookDispatcher? _webhookDispatcher;
     private readonly ILogger<DecisionResultService> _logger;
 
     private static readonly System.Text.Json.JsonSerializerOptions SnapshotJsonOptions = new()
@@ -26,12 +30,18 @@ public class DecisionResultService
         ApplicationDbContext context,
         TOPSISService topsisService,
         ILogger<DecisionResultService>? logger = null,
-        McdmCrossValidationService? crossValidationService = null)
+        McdmCrossValidationService? crossValidationService = null,
+        OrderAllocationService? orderAllocationService = null,
+        PostContractReviewService? postContractReviewService = null,
+        IWebhookDispatcher? webhookDispatcher = null)
     {
         _context = context;
         _topsisService = topsisService;
         _logger = logger ?? NullLogger<DecisionResultService>.Instance;
         _crossValidationService = crossValidationService ?? new McdmCrossValidationService(new TOPSISCalculationService());
+        _orderAllocationService = orderAllocationService ?? new OrderAllocationService();
+        _postContractReviewService = postContractReviewService;
+        _webhookDispatcher = webhookDispatcher;
     }
 
 
@@ -404,6 +414,17 @@ public class DecisionResultService
             });
         }
 
+        if (model.Ranking.Any())
+        {
+            model.DefaultOrderAllocation = _orderAllocationService.BuildDefaultRequest(model);
+            model.InitialOrderAllocation = _orderAllocationService.Solve(model.DefaultOrderAllocation);
+        }
+
+        var postReviewSvc = _postContractReviewService ?? new PostContractReviewService(_context);
+        var postContractList = await postReviewSvc.GetReviewsForBatchAsync(batchId);
+        model.PostContractSchemaAvailable = postContractList.SchemaAvailable;
+        model.PostContractReviews = postContractList.Items;
+
         return model;
     }
 
@@ -553,7 +574,7 @@ public class DecisionResultService
             approvedBy,
             supplierId);
 
-        return await CreateApprovalAsync(
+        var approvalId = await CreateApprovalAsync(
             batchId,
             supplierId,
             approvedBy,
@@ -561,6 +582,15 @@ public class DecisionResultService
             ApprovalStatus.Approved,
             true,
             expectedRowVersion);
+
+        if (_webhookDispatcher != null)
+        {
+            await _webhookDispatcher.DispatchAsync(
+                "decision.approved",
+                new { batchId, supplierId, approvedBy, approvalId, approvedAtUtc = DateTime.UtcNow });
+        }
+
+        return approvalId;
     }
 
 
@@ -580,7 +610,7 @@ public class DecisionResultService
             approvedBy,
             notes);
 
-        return await CreateApprovalAsync(
+        var approvalId = await CreateApprovalAsync(
             batchId,
             null,
             approvedBy,
@@ -588,6 +618,15 @@ public class DecisionResultService
             ApprovalStatus.Rejected,
             false,
             expectedRowVersion);
+
+        if (_webhookDispatcher != null)
+        {
+            await _webhookDispatcher.DispatchAsync(
+                "decision.rejected",
+                new { batchId, approvedBy, approvalId, rejectedAtUtc = DateTime.UtcNow });
+        }
+
+        return approvalId;
     }
 
 
@@ -608,7 +647,7 @@ public class DecisionResultService
 
         var strategy = _context.Database.CreateExecutionStrategy();
 
-        return await strategy.ExecuteAsync(async () =>
+        var reevalApprovalId = await strategy.ExecuteAsync(async () =>
         {
             await using var transaction =
                 await _context.Database
@@ -800,6 +839,15 @@ public class DecisionResultService
                 throw;
             }
         });
+
+        if (_webhookDispatcher != null)
+        {
+            await _webhookDispatcher.DispatchAsync(
+                "decision.reevaluation_requested",
+                new { batchId, approvedBy, approvalId = reevalApprovalId, requestedAtUtc = DateTime.UtcNow });
+        }
+
+        return reevalApprovalId;
     }
 
 

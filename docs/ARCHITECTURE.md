@@ -13,9 +13,9 @@ graph TD
     User["Người dùng (Web Browser)"] -->|HTTPS / Cookie Auth| WebApp["ASP.NET Core 10 MVC"]
     
     subgraph WebApp [Tầng Trình diễn & Điều hướng]
-        Middleware["Security Headers / Rate Limiter / Antiforgery"]
-        Controllers["Controllers (Role-based Authorization)"]
-        Views["Razor Views (Navy + Gold Design System)"]
+        Middleware["Security Headers / CSP Nonce / Rate Limiter / Antiforgery"]
+        Controllers["Controllers & REST API v1 (/api/v1/*, Notifications)"]
+        Views["Razor Views (EN/VI Localizer + Popover Notifications)"]
     end
 
     subgraph ServiceLayer [Tầng Nghiệp vụ & Thuật toán]
@@ -23,23 +23,24 @@ graph TD
         TOPSISCalc["TOPSISCalculationService (Vector Norm, Competition Ranking)"]
         CrossVal["McdmCrossValidationService (Entropy, VIKOR, Critical Thresholds)"]
         SensCalc["SensitivityAnalysisService (±10%, ±20% Weight Perturbation)"]
-        RiskML["SupplierRiskScoringService (OLS Forecast, 0-100 Risk Classifier)"]
+        AllocLP["OrderAllocationService (Two-Phase Simplex LP, HHI)"]
+        RiskML["SupplierRiskScoringService + PostContractReviewService (OLS, Closed-Loop KPI)"]
         AiCopilot["AiCopilotService + RfqDocumentParser (Brief, RFQ, AHP Coach)"]
-        BizServices["AHPService, GroupAHPService, TOPSISService, SupplierService, ..."]
-        ExportServices["QuestPDF (PDF Export), ClosedXML (Excel Export & Import)"]
+        BizServices["AHPService, GroupAHPService, TOPSISService, OutboundWebhookDispatcher, ..."]
+        ExportServices["QuestPDF (PDF Export), ClosedXML (Excel/CSV Export & Import)"]
     end
 
-    subgraph AIProviders [Multi-Provider AI Copilot - Optional]
-        GeminiAPI["Google Gemini Interactions v1 (store: false) / OpenAI / Offline Fallback"]
+    subgraph AIProviders [Multi-Provider AI Copilot & Integrations - Optional]
+        GeminiAPI["Google Gemini Interactions v1 (store: false) / OpenAI / Webhooks (HMAC-SHA256)"]
     end
 
-    subgraph DataLayer [Tầng Dữ liệu]
-        EFContext["ApplicationDbContext (EF Core 10)"]
+    subgraph DataLayer [Tầng Dữ liệu & Cache]
+        EFContext["ApplicationDbContext (EF Core 10) + IDistributedCache + DataProtection (App_Data/keys)"]
         Storage["App_Data/reports (Isolated Report Storage)"]
     end
 
     subgraph Database [Cơ sở Dữ liệu]
-        SQLServer[("SQL Server (20 Tables, 8 Triggers, 2 Views, 23 Indexes)")]
+        SQLServer[("SQL Server (21 Tables, 9 Triggers, 2 Views, 24 Indexes)")]
     end
 
     Middleware --> Controllers
@@ -50,9 +51,11 @@ graph TD
     BizServices --> TOPSISCalc
     BizServices --> CrossVal
     BizServices --> SensCalc
+    BizServices --> AllocLP
     BizServices --> RiskML
     BizServices --> ExportServices
     AiCopilot -->|MultiProviderAiTransport| GeminiAPI
+    BizServices -->|IWebhookDispatcher| GeminiAPI
     BizServices --> EFContext
     ExportServices --> Storage
     EFContext --> SQLServer
@@ -114,6 +117,13 @@ Tích hợp Middleware tùy biến tự động chèn các tiêu đề bảo m�
 - `X-Content-Type-Options: nosniff` (Chống MIME-type sniffing).
 - `X-Frame-Options: SAMEORIGIN` (Chống Clickjacking).
 - `Referrer-Policy: strict-origin-when-cross-origin` (Bảo vệ thông tin chuyển hướng).
+- `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Cross-Origin-Resource-Policy: same-origin`.
+- **Per-Request Nonce CSP & Loại bỏ Inline Handler:** `CspExtensions` cấp nonce Base64Url ngẫu nhiên mỗi request cho `script-src 'self' 'nonce-{nonce}' 'report-sample'` (không `'unsafe-inline'`, đặt `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`), còn toàn bộ hành động giao diện dùng chung chạy qua event listener trong `wwwroot/js/site.js`.
+- **Kết thúc phiên toàn diện & Bền vững khóa:** `POST /Account/Logout` phát tiêu đề `Clear-Site-Data: "cookies", "storage", "cache"`; DataProtection lưu khóa tại `App_Data/keys` (bị chặn truy cập HTTP `404`); `LoginAttemptService` và `DashboardService` hỗ trợ `IDistributedCache`.
+
+### 3.4. Webhook Ký Số HMAC-SHA256 & REST Integration API v1
+- **`OutboundWebhookDispatcher`:** Phát sự kiện bất đồng bộ (`batch.started`, `topsis.calculated`, `decision.approved`, `decision.rejected`, `decision.reevaluated`, `post_contract.reviewed`) với header `X-DSS-Event`, `X-DSS-Timestamp` và chữ ký `X-DSS-Signature-256` (`sha256=...`) cùng cơ chế nuốt lỗi có logging để không gián đoạn luồng phê duyệt.
+- **`IntegrationApiController` (`/api/v1/*`):** Endpoint `health` mở cho kiểm tra sống (`AllowAnonymous`); các endpoint `batches`, `batches/{batchId}/summary`, `suppliers/{supplierId}/scorecard` yêu cầu phiên Cookie hoặc `X-Api-Key` kiểm tra constant-time qua `CryptographicOperations.FixedTimeEquals`.
 
 ### 3.5. Quản trị AI Copilot & Kiểm soát Đọc Tài liệu (Human-in-the-Loop)
 - **Không lưu dữ liệu phía nhà cung cấp (`store: false`):** Toàn bộ yêu cầu tới Gemini Interactions v1 ép đặt `"store": false`; hệ thống tự động dự phòng sang **Built-in Analytical Copilot (Offline)** nếu không cấu hình API key hoặc gặp lỗi HTTP.
@@ -142,17 +152,22 @@ Hệ thống quản lý 4 vai trò người dùng chuẩn hóa trong `Constants/
 | Chạy & Xem Không gian TOPSIS (`/TOPSIS/*`) | **Toàn quyền** | Không | **Toàn quyền** | Không |
 | Xem Kết quả Quyết định & Phân tích Độ nhạy (`/DecisionResult`) | Xem | Xem | Xem | Xem |
 | Phê duyệt / Từ chối / Yêu cầu Đánh giá lại | **Quyết định** | Không | Không | **Quyết định** |
+| Mô phỏng Phân bổ Đơn hàng Đa nguồn (`POST /DecisionResult/AllocateOrder`) | **Thực hiện** | **Thực hiện** | **Thực hiện** | **Thực hiện** |
+| Ghi nhận Đánh giá KPI Sau Hợp đồng (`POST .../RecordPostContractReview`) | **Thực hiện** | **Thực hiện** | Không | **Thực hiện** |
 | AI Decision Brief (`POST /DecisionResult/GenerateAiBrief`) | **Thực hiện** | **Thực hiện** | **Thực hiện** | **Thực hiện** |
 | AI Override Justification Draft (`POST /DecisionResult/GenerateOverrideDraft`) | **Thực hiện** | Không | Không | **Thực hiện** |
 | AI RFQ Score Extractor (`POST /Evaluation/AiExtractRfq`) | **Thực hiện** | **Thực hiện** | **Thực hiện** | Không |
 | AI AHP Priority Coach (`POST .../AHP/AiSuggest`) | **Thực hiện** | Không | **Thực hiện** | Không |
 | Xuất & Tải Báo cáo (PDF / Excel) (`/Report/*`) | **Toàn quyền** | Không | Không | **Toàn quyền** |
+| Xuất Nhật ký Kiểm toán CSV / Excel (`/AuditLog/ExportCsv`, `ExportExcel`) | **Toàn quyền** | Không | Không | Không |
+| Thông báo Quy trình & Đổi Ngôn ngữ UI (`/Notifications/Pending`, `/Account/SetLanguage`) | **Mọi vai trò đăng nhập** | **Mọi vai trò đăng nhập** | **Mọi vai trò đăng nhập** | **Mọi vai trò đăng nhập** |
+| REST API Tích hợp (`/api/v1/batches`, `scorecard`) | Cookie hoặc `X-Api-Key` | Cookie hoặc `X-Api-Key` | Cookie hoặc `X-Api-Key` | Cookie hoặc `X-Api-Key` |
 
 ---
 
 ## 5. Sơ đồ Cơ sở Dữ liệu (Database Schema)
 
-Cơ sở dữ liệu gồm **20 bảng, 8 triggers, 2 views và 23 chỉ mục** được thiết kế chuẩn hóa, sử dụng collation tiếng Việt `Vietnamese_CI_AS`:
+Cơ sở dữ liệu gồm **21 bảng, 9 triggers, 2 views và 24 chỉ mục** được thiết kế chuẩn hóa, sử dụng collation tiếng Việt `Vietnamese_CI_AS`:
 
 ```mermaid
 erDiagram
@@ -162,6 +177,7 @@ erDiagram
     Users ||--o{ BatchRoundSnapshots : "records"
     Users ||--o{ AHPEvaluatorAssignments : "assigned_to"
     Users ||--o{ AHPEvaluatorComparisons : "judges"
+    Users ||--o{ PostContractReviews : "reviews_execution"
     
     ProductGroups ||--o{ SupplierGroups : "links"
     Suppliers ||--o{ SupplierGroups : "assigned_to"
@@ -180,10 +196,12 @@ erDiagram
     EvaluationBatches ||--o{ Approvals : "finalizes"
     EvaluationBatches ||--o{ Reports : "exports"
     EvaluationBatches ||--o{ BatchRoundSnapshots : "snapshots"
+    EvaluationBatches ||--o{ PostContractReviews : "tracks_post_contract"
     
     Suppliers ||--o{ EvaluationScores : "evaluated"
     Suppliers ||--o{ TOPSISResults : "ranked"
     Suppliers ||--o{ Approvals : "selected"
+    Suppliers ||--o{ PostContractReviews : "post_contract_kpi"
     
     Criteria ||--o{ EvaluationScores : "scored_on"
     Criteria ||--o{ AHPPairwiseComparisons : "compared_in"
@@ -201,3 +219,4 @@ erDiagram
 6. `TR_TopsisResults_ValidateSupplier`: Đảm bảo kết quả TOPSIS thuộc `BatchSuppliers` và chặn thay đổi khi đợt đã `Completed` hoặc `Cancelled`.
 7. `TR_Approvals_ValidateSupplier`: Đảm bảo `SelectedSupplierID` (nếu có) thuộc `BatchSuppliers` và ngăn thêm/sửa quyết định khi đợt đã chốt (`IsFinal = 1`, `Completed`) hoặc `Cancelled`.
 8. `TR_AHPEvaluatorComparisons_ValidateCriteria`: Đảm bảo hai tiêu chí trong ma trận chuyên gia (`AHPEvaluatorComparisons`) thuộc `BatchCriteria` và chặn chỉnh sửa khi đợt đánh giá đã `Completed` hoặc `Cancelled`.
+9. `TR_PostContractReviews_ValidateCompletedBatch`: Đảm bảo đánh giá sau hợp đồng chỉ được tạo khi đợt đánh giá đã đạt trạng thái `Completed` và nhà cung cấp thuộc danh sách `BatchSuppliers` của đợt đó.

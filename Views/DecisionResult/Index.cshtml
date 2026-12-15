@@ -1387,6 +1387,310 @@ else
 }
 
 <!-- =========================================================
+     MULTI-SOURCING ORDER ALLOCATION OPTIMIZER (LINEAR PROGRAMMING)
+     ========================================================= -->
+@if (Model.DefaultOrderAllocation != null && Model.InitialOrderAllocation != null)
+{
+    var allocJsonOpts = new System.Text.Json.JsonSerializerOptions
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+    };
+    var defaultAllocJson = System.Text.Json.JsonSerializer.Serialize(Model.DefaultOrderAllocation, allocJsonOpts);
+    var initialAllocJson = System.Text.Json.JsonSerializer.Serialize(Model.InitialOrderAllocation, allocJsonOpts);
+
+    <section class="table-card decision-ranking-card" id="order-allocation-optimizer" aria-labelledby="orderAllocTitle">
+        <div class="decision-card-header decision-card-header-flex">
+            <div>
+                <div class="page-eyebrow">
+                    LINEAR PROGRAMMING · GHODSYPOUR MULTI-SOURCING MODEL
+                </div>
+                <h2 id="orderAllocTitle" class="section-title">
+                    Multi-Sourcing Order Allocation Optimizer
+                </h2>
+                <p class="order-alloc-subtitle">
+                    Maximize Total Value of Purchasing (&sum; CC<sub>i</sub> &middot; Q<sub>i</sub>) subject to demand, supplier capacity, diversification cap, and optional budget ceiling.
+                </p>
+            </div>
+            <div class="order-alloc-header-actions">
+                <button type="button" id="orderAllocCsvBtn" class="btn-outline btn-sm">
+                    <i class="bi bi-download" aria-hidden="true"></i>
+                    <span>Export Split CSV</span>
+                </button>
+            </div>
+        </div>
+
+        <script type="application/json" id="orderAllocDefaultJson">@Html.Raw(defaultAllocJson)</script>
+        <script type="application/json" id="orderAllocInitialJson">@Html.Raw(initialAllocJson)</script>
+
+        <form id="orderAllocForm"
+              data-alloc-url="@Url.Action("AllocateOrder", "DecisionResult", new { batchId = Model.BatchId })"
+              class="order-alloc-controls">
+            @Html.AntiForgeryToken()
+
+            <div class="order-alloc-param-grid">
+                <div class="order-alloc-field">
+                    <label for="allocDemandInput">Total Demand (Units)</label>
+                    <input type="number" id="allocDemandInput" class="form-control" min="1" step="1"
+                           value="@Model.DefaultOrderAllocation.TotalDemand.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                </div>
+                <div class="order-alloc-field">
+                    <label for="allocShareInput">Max Single-Supplier Share (%)</label>
+                    <input type="number" id="allocShareInput" class="form-control" min="5" max="100" step="1"
+                           value="@Model.DefaultOrderAllocation.MaxSupplierSharePercent.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                </div>
+                <div class="order-alloc-field">
+                    <label for="allocBudgetInput">Optional Budget Ceiling</label>
+                    <input type="number" id="allocBudgetInput" class="form-control" min="0" step="100" placeholder="No ceiling" />
+                </div>
+                <div class="order-alloc-field order-alloc-submit-wrap">
+                    <button type="submit" id="orderAllocSolveBtn" class="btn-primary">
+                        <i class="bi bi-calculator" aria-hidden="true"></i>
+                        <span>Optimize Order Split</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="order-alloc-presets" role="group" aria-label="Diversification share presets">
+                <span class="order-alloc-preset-label">Quick Risk Caps:</span>
+                <button type="button" class="btn-outline btn-sm order-alloc-preset-btn" data-share-preset="100">Single-Source (100%)</button>
+                <button type="button" class="btn-outline btn-sm order-alloc-preset-btn" data-share-preset="60">Dual-Source Balanced (60%)</button>
+                <button type="button" class="btn-outline btn-sm order-alloc-preset-btn" data-share-preset="45">High Resilience (45%)</button>
+            </div>
+        </form>
+
+        <div id="orderAllocStatus" class="dss-ai-status order-alloc-status" role="status" aria-live="polite"></div>
+
+        <div id="orderAllocSummaryGrid" class="order-alloc-kpi-grid">
+            <div class="order-alloc-kpi">
+                <span>Total Value (TVP)</span>
+                <strong id="allocTvpVal">@Model.InitialOrderAllocation.TotalValueOfPurchasing.ToString("0.00")</strong>
+                <small id="allocTvpRetention">@Model.InitialOrderAllocation.TvpRetentionPercent.ToString("0.0")% vs #1 single-source</small>
+            </div>
+            <div class="order-alloc-kpi">
+                <span>Total Procurement Cost</span>
+                <strong id="allocCostVal">@Model.InitialOrderAllocation.TotalProcurementCost.ToString("N2")</strong>
+                <small id="allocCostDelta">Delta vs #1: @Model.InitialOrderAllocation.CostDeltaVsSingleSource.ToString("+#,##0.00;-#,##0.00;0.00")</small>
+            </div>
+            <div class="order-alloc-kpi">
+                <span>Awarded Suppliers</span>
+                <strong id="allocCountVal">@Model.InitialOrderAllocation.ActiveSuppliersAwarded</strong>
+                <small>Weighted CC: <span id="allocWeightedCcVal">@Model.InitialOrderAllocation.WeightedAverageCloseness.ToString("0.0000")</span></small>
+            </div>
+            <div class="order-alloc-kpi">
+                <span>HHI Concentration Index</span>
+                <strong id="allocHhiVal">@Model.InitialOrderAllocation.HerfindahlHirschmanIndex.ToString("0.0")</strong>
+                <small id="allocHhiBand">@Model.InitialOrderAllocation.ConcentrationBand</small>
+            </div>
+        </div>
+
+        <div tabindex="0"
+             role="region"
+             aria-labelledby="orderAllocTableCaption"
+             class="decision-table-region">
+            <table class="data-table decision-responsive-table order-alloc-table">
+                <caption id="orderAllocTableCaption" class="sr-only">
+                    Linear programming supplier capacity constraints and optimal order quantities
+                </caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Supplier</th>
+                        <th scope="col">Rank / CC</th>
+                        <th scope="col">Unit Price</th>
+                        <th scope="col">Min Floor</th>
+                        <th scope="col">Max Capacity</th>
+                        <th scope="col">Allocated Qty</th>
+                        <th scope="col">Share (%)</th>
+                        <th scope="col">Line Cost</th>
+                        <th scope="col">Constraint Status</th>
+                    </tr>
+                </thead>
+                <tbody id="orderAllocTableBody">
+                    @for (var i = 0; i < Model.DefaultOrderAllocation.Suppliers.Count; i++)
+                    {
+                        var inp = Model.DefaultOrderAllocation.Suppliers[i];
+                        var alloc = Model.InitialOrderAllocation.Allocations.FirstOrDefault(a => a.SupplierId == inp.SupplierId);
+                        <tr data-supplier-id="@inp.SupplierId">
+                            <th scope="row" data-label="Supplier">
+                                <strong>@inp.SupplierCode</strong>
+                                <span class="table-muted">@inp.SupplierName</span>
+                            </th>
+                            <td data-label="Rank / CC">#@inp.RankNo · @inp.ClosenessCoefficient.ToString("0.0000")</td>
+                            <td data-label="Unit Price">
+                                <label for="allocPrice_@inp.SupplierId" class="sr-only">Unit Price for @inp.SupplierCode</label>
+                                <input type="number" id="allocPrice_@inp.SupplierId" class="form-control order-alloc-cell-input js-alloc-price"
+                                       min="0" step="0.01" value="@inp.UnitPrice.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                            </td>
+                            <td data-label="Min Floor">
+                                <label for="allocMin_@inp.SupplierId" class="sr-only">Minimum quantity for @inp.SupplierCode</label>
+                                <input type="number" id="allocMin_@inp.SupplierId" class="form-control order-alloc-cell-input js-alloc-min"
+                                       min="0" step="1" value="@inp.MinQuantity.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                            </td>
+                            <td data-label="Max Capacity">
+                                <label for="allocCap_@inp.SupplierId" class="sr-only">Max capacity for @inp.SupplierCode</label>
+                                <input type="number" id="allocCap_@inp.SupplierId" class="form-control order-alloc-cell-input js-alloc-cap"
+                                       min="0" step="1" value="@inp.MaxCapacity.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
+                            </td>
+                            <td data-label="Allocated Qty" class="js-alloc-qty">
+                                <strong>@(alloc != null ? alloc.AllocatedQuantity.ToString("N2") : "0.00")</strong>
+                            </td>
+                            <td data-label="Share (%)" class="js-alloc-share">
+                                @(alloc != null ? $"{alloc.AllocatedSharePercent:0.0}%" : "0.0%")
+                            </td>
+                            <td data-label="Line Cost" class="js-alloc-line-cost">
+                                @(alloc != null ? alloc.LineCost.ToString("N2") : "0.00")
+                            </td>
+                            <td data-label="Constraint Status" class="js-alloc-binding">
+                                <span class="status-pill @(alloc?.AllocatedQuantity > 0 ? "status-completed" : "status-draft")">
+                                    @(alloc?.BindingStatus ?? "Not Awarded")
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+
+<!-- =========================================================
+     POST-CONTRACT PERFORMANCE FEEDBACK (COMPLETED BATCHES)
+     ========================================================= -->
+@if (string.Equals(Model.BatchStatus, BatchStatus.Completed, StringComparison.OrdinalIgnoreCase))
+{
+    var canRecordPostContract = User.IsInRole(UserRole.Administrator) ||
+                                User.IsInRole(UserRole.Manager) ||
+                                User.IsInRole(UserRole.PurchasingStaff);
+
+    <section class="table-card decision-ranking-card" id="post-contract-feedback" aria-labelledby="postContractTitle">
+        <div class="decision-card-header">
+            <div class="page-eyebrow">
+                CLOSED-LOOP EXECUTION FEEDBACK · VENDOR KPI AUDIT
+            </div>
+            <h2 id="postContractTitle" class="section-title">
+                Post-Contract Performance Reviews
+            </h2>
+            <p class="order-alloc-subtitle">
+                Capture verified contract execution KPIs after delivery to calibrate supplier risk profiles in upcoming sourcing rounds.
+            </p>
+        </div>
+
+        @if (!Model.PostContractSchemaAvailable)
+        {
+            <div class="post-contract-schema-banner">
+                <i class="bi bi-database-exclamation" aria-hidden="true"></i>
+                <span>PostContractReviews database patch is not applied on the connected instance yet. Run <code>database/patches/20261215_phase4_post_contract_reviews.sql</code> to persist feedback.</span>
+            </div>
+        }
+        else
+        {
+            @if (Model.PostContractReviews.Any())
+            {
+                <div tabindex="0"
+                     role="region"
+                     aria-labelledby="postContractTableCaption"
+                     class="decision-table-region">
+                    <table class="data-table decision-responsive-table post-contract-table">
+                        <caption id="postContractTableCaption" class="sr-only">
+                            Recorded post-contract KPI reviews for suppliers in this batch
+                        </caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Supplier</th>
+                                <th scope="col">OTD (%)</th>
+                                <th scope="col">Quality (%)</th>
+                                <th scope="col">Price Compliance (%)</th>
+                                <th scope="col">Service (/10)</th>
+                                <th scope="col">Overall KPI</th>
+                                <th scope="col">Reviewer &amp; Date</th>
+                                <th scope="col">Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var rev in Model.PostContractReviews)
+                            {
+                                <tr>
+                                    <th scope="row" data-label="Supplier">
+                                        <strong>@rev.SupplierCode</strong>
+                                        <span class="table-muted">@rev.SupplierName</span>
+                                    </th>
+                                    <td data-label="OTD (%)">@rev.OnTimeDeliveryRate.ToString("0.0")%</td>
+                                    <td data-label="Quality (%)">@rev.QualityAcceptanceRate.ToString("0.0")%</td>
+                                    <td data-label="Price Compliance (%)">@rev.PriceComplianceRate.ToString("0.0")%</td>
+                                    <td data-label="Service (/10)">@rev.ServiceResponsivenessScore.ToString("0.0") / 10</td>
+                                    <td data-label="Overall KPI">
+                                        <span class="status-pill @(rev.OverallKpiScore >= 85m ? "status-completed" : (rev.OverallKpiScore >= 70m ? "status-evaluating" : "status-cancelled"))">
+                                            @rev.OverallKpiScore.ToString("0.00") / 100
+                                        </span>
+                                    </td>
+                                    <td data-label="Reviewer & Date">
+                                        @rev.ReviewerName · @rev.ReviewedAt.ToString("dd/MM/yyyy HH:mm")
+                                    </td>
+                                    <td data-label="Notes">@(string.IsNullOrWhiteSpace(rev.ReviewNotes) ? "—" : rev.ReviewNotes)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else
+            {
+                <p class="post-contract-empty">No post-contract delivery KPI reviews have been recorded for this completed batch yet.</p>
+            }
+
+            @if (canRecordPostContract)
+            {
+                <form method="post"
+                      action="@Url.Action("RecordPostContractReview", "DecisionResult", new { batchId = Model.BatchId })"
+                      class="post-contract-form">
+                    @Html.AntiForgeryToken()
+                    <h3 class="post-contract-form-heading">Record Execution KPI Review</h3>
+                    <div class="post-contract-form-grid">
+                        <div class="order-alloc-field">
+                            <label for="pcSupplierId">Contracted Supplier</label>
+                            <select id="pcSupplierId" name="SupplierId" class="form-control" required>
+                                @foreach (var r in Model.Ranking.OrderBy(x => x.RankNo))
+                                {
+                                    <option value="@r.SupplierId" selected="@(Model.SelectedSupplierId == r.SupplierId)">
+                                        #@r.RankNo · @r.SupplierCode — @r.SupplierName
+                                    </option>
+                                }
+                            </select>
+                        </div>
+                        <div class="order-alloc-field">
+                            <label for="pcOtd">On-Time Delivery (%)</label>
+                            <input type="number" id="pcOtd" name="OnTimeDeliveryRate" class="form-control" min="0" max="100" step="0.1" value="95" required />
+                        </div>
+                        <div class="order-alloc-field">
+                            <label for="pcQuality">Quality Acceptance (%)</label>
+                            <input type="number" id="pcQuality" name="QualityAcceptanceRate" class="form-control" min="0" max="100" step="0.1" value="98" required />
+                        </div>
+                        <div class="order-alloc-field">
+                            <label for="pcPrice">Price Compliance (%)</label>
+                            <input type="number" id="pcPrice" name="PriceComplianceRate" class="form-control" min="0" max="100" step="0.1" value="100" required />
+                        </div>
+                        <div class="order-alloc-field">
+                            <label for="pcService">Service SLA (0–10)</label>
+                            <input type="number" id="pcService" name="ServiceResponsivenessScore" class="form-control" min="0" max="10" step="0.1" value="8.5" required />
+                        </div>
+                    </div>
+                    <div class="post-contract-notes-row">
+                        <div class="order-alloc-field post-contract-notes-field">
+                            <label for="pcNotes">Delivery &amp; SLA Remarks</label>
+                            <input type="text" id="pcNotes" name="ReviewNotes" class="form-control" maxlength="500"
+                                   placeholder="Optional contract fulfillment observations, SLA credits, or NCR summary..." />
+                        </div>
+                        <button type="submit" class="btn-primary">
+                            <i class="bi bi-clipboard2-check" aria-hidden="true"></i>
+                            <span>Save Post-Contract KPI</span>
+                        </button>
+                    </div>
+                </form>
+            }
+        }
+    </section>
+}
+
+<!-- =========================================================
      APPEND-ONLY DECISION HISTORY (F05)
      ========================================================= -->
 @if (Model.DecisionHistory.Any())

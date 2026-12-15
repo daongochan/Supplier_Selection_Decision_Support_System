@@ -3,12 +3,14 @@ using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using QuestPDF.Infrastructure;
 using SupplierSelectionDSS.Data;
 using SupplierSelectionDSS.Services;
+using SupplierSelectionDSS.Web.Extensions;
 
 using SupplierSelectionDSS.Constants;
 
@@ -20,11 +22,18 @@ var builder = WebApplication.CreateBuilder(args);
 
 QuestPDF.Settings.License = LicenseType.Community;
 
-// Memory cache with size limit for security components (LoginAttemptService, etc.)
+// Memory & Distributed cache for security components and KPI caching
 builder.Services.AddMemoryCache(options =>
 {
     options.SizeLimit = 10_000;
 });
+builder.Services.AddDistributedMemoryCache();
+
+var keysDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "keys");
+Directory.CreateDirectory(keysDirectory);
+builder.Services.AddDataProtection()
+    .SetApplicationName("SupplierSelectionDSS")
+    .PersistKeysToFileSystem(new DirectoryInfo(keysDirectory));
 
 builder.Services.AddSingleton<ILoginAttemptService, LoginAttemptService>();
 
@@ -154,6 +163,13 @@ builder.Services.AddScoped<SensitivityAnalysisService>();
 
 builder.Services.AddScoped<DecisionResultService>();
 builder.Services.AddScoped<ReportService>();
+builder.Services.Configure<SupplierSelectionDSS.Models.WebhookOptions>(
+    builder.Configuration.GetSection(SupplierSelectionDSS.Models.WebhookOptions.SectionName));
+builder.Services.AddHttpClient(SupplierSelectionDSS.Infrastructure.Webhooks.OutboundWebhookDispatcher.ClientName);
+builder.Services.AddScoped<SupplierSelectionDSS.Infrastructure.Webhooks.IWebhookDispatcher, SupplierSelectionDSS.Infrastructure.Webhooks.OutboundWebhookDispatcher>();
+builder.Services.AddScoped<OrderAllocationService>();
+builder.Services.AddScoped<PostContractReviewService>();
+builder.Services.AddScoped<WorkflowNotificationService>();
 builder.Services.Configure<SupplierSelectionDSS.Models.AiCopilotOptions>(
     builder.Configuration.GetSection(SupplierSelectionDSS.Models.AiCopilotOptions.SectionName));
 builder.Services.AddHttpClient(SupplierSelectionDSS.Infrastructure.AI.MultiProviderAiTransport.ClientName);
@@ -316,12 +332,18 @@ app.UseRequestLocalization(localizationOptions);
 
 app.UseHttpsRedirection();
 
-// Security Headers Middleware
+// Security Headers Middleware (with per-request CSP script nonce)
 app.Use(async (context, next) =>
 {
-    context.Response.Headers.Append("X-Content-Type-Options", "nosniff");
-    context.Response.Headers.Append("X-Frame-Options", "SAMEORIGIN");
-    context.Response.Headers.Append("Referrer-Policy", "strict-origin-when-cross-origin");
+    var cspNonce = context.GetOrCreateCspNonce();
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "SAMEORIGIN";
+    context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    context.Response.Headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=()";
+    context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups";
+    context.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
+    context.Response.Headers["Content-Security-Policy"] =
+        $"default-src 'self'; script-src 'self' 'nonce-{cspNonce}' 'report-sample'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'";
     await next();
 });
 
@@ -346,10 +368,12 @@ app.Use(async (context, next) =>
     await next();
 });
 
-// Chặn tuyệt đối mọi truy cập trực tiếp tới file báo cáo qua static webroot TRƯỚC UseStaticFiles
+// Chặn tuyệt đối mọi truy cập trực tiếp tới file báo cáo hoặc khóa bảo vệ qua static webroot TRƯỚC UseStaticFiles
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/reports", StringComparison.OrdinalIgnoreCase))
+    if (context.Request.Path.StartsWithSegments("/reports", StringComparison.OrdinalIgnoreCase) ||
+        context.Request.Path.StartsWithSegments("/keys", StringComparison.OrdinalIgnoreCase) ||
+        context.Request.Path.StartsWithSegments("/app_data", StringComparison.OrdinalIgnoreCase))
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return;

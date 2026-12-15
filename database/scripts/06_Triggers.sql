@@ -272,3 +272,36 @@ BEGIN
     END
 END;
 GO
+
+-- 6.9. PostContractReviews: Chỉ ghi nhận cho Batch đã Completed và Supplier thuộc BatchSuppliers
+CREATE TRIGGER TR_PostContractReviews_ValidateCompletedBatch
+ON PostContractReviews
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        INNER JOIN EvaluationBatches eb ON eb.BatchID = i.BatchID
+        WHERE eb.Status <> N'Completed'
+    )
+    BEGIN
+        RAISERROR(N'Chỉ được ghi nhận đánh giá thực hiện hợp đồng cho đợt đánh giá đã hoàn tất (Completed).', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+
+    IF EXISTS (
+        SELECT 1 FROM inserted i
+        WHERE NOT EXISTS (
+            SELECT 1 FROM BatchSuppliers bs
+            WHERE bs.BatchID = i.BatchID AND bs.SupplierID = i.SupplierID
+        )
+    )
+    BEGIN
+        RAISERROR(N'SupplierID trong PostContractReviews phải thuộc danh sách BatchSuppliers của Batch tương ứng.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
+END;
+GO

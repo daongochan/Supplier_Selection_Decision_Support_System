@@ -254,3 +254,34 @@ Cho chuỗi lịch sử $K$ đợt xếp hạng của một nhà cung cấp $y_0
   3. **Suy giảm chuẩn tiêu chí ($0..25$):** tỷ lệ tiêu chí `"Needs Attention"` và mức hụt sâu nhất so với trung bình cùng đợt.
   4. **Tỷ lệ thắng thầu ($0..10$):** bổ sung rủi ro khi tỷ lệ phê duyệt dưới $50\%$.
 - **Phân tầng cảnh báo:** **`Low Risk`** ($\le 32$), **`Moderate Risk`** ($33..60$), **`High Risk`** ($> 60$).
+
+---
+
+## 8. Tối ưu Phân bổ Đơn hàng Đa nguồn (Multi-Sourcing LP) & Phản hồi KPI Sau Hợp đồng
+
+### 8.1. Mô hình Quy hoạch Tuyến tính Two-Phase Simplex (`OrderAllocationService`)
+Cho $m$ nhà cung cấp đã xếp hạng TOPSIS với hệ số gần đúng $CC_i \in [0, 1]$, đơn giá $p_i$, thời gian giao hàng $t_i$, sàn cam kết tối thiểu $L_i$, trần năng lực cung ứng $U_i$, tổng nhu cầu $D > 0$, và trần tỷ trọng đa dạng hóa $s_{\max} \in [5\%, 100\%]$:
+- Trần hữu hiệu mỗi nhà cung cấp: $U_i^{\text{eff}} = \min\!\left(U_i,\; \frac{s_{\max}}{100} D\right)$.
+- **Hàm mục tiêu (Total Value of Purchasing — TVP):**
+  $$\max_{Q_1, \dots, Q_m} \; Z_{\text{TVP}} = \sum_{i=1}^{m} CC_i \, Q_i$$
+- **Hệ ràng buộc:**
+  1. Đáp ứng đủ nhu cầu: $\sum_{i=1}^{m} Q_i = D$.
+  2. Giới hạn sàn – trần: $L_i \le Q_i \le U_i^{\text{eff}} \quad (\forall i = 1 \dots m)$.
+  3. Trần ngân sách (tùy chọn $B > 0$): $\sum_{i=1}^{m} p_i \, Q_i \le B$.
+  4. Thời gian giao hàng bình quân gia quyền tối đa (tùy chọn $\bar{t}_{\max} > 0$): $\sum_{i=1}^{m} t_i \, Q_i \le \bar{t}_{\max} D$.
+- Bộ giải `SolveLpCore` thực hiện phép tịnh tiến $x_i = Q_i - L_i \ge 0$, chạy **Two-Phase Simplex** dùng biến giả $a_0$ ở Pha I để xác định tính khả thi (kèm lý do chẩn đoán nếu vô nghiệm) và áp dụng **quy tắc Bland** chống lặp xoay vòng ở cả Pha I và Pha II.
+
+### 8.2. Chỉ số Tập trung Herfindahl-Hirschman (`HHI`) & Đối chuẩn Đơn nguồn
+Gọi $s_i = 100 \cdot Q_i / D$ (%) là tỷ trọng sản lượng phân bổ cho nhà cung cấp $i$:
+$$\text{HHI} = \sum_{i:\, Q_i > 10^{-3}} s_i^2 \in (0,\, 10000]$$
+- Phân tầng mức độ tập trung nguồn cung: **`Diversified`** ($\text{HHI} < 5000$), **`Moderate Concentration`** ($5000 \le \text{HHI} \le 7500$), **`High Concentration`** ($\text{HHI} > 7500$).
+- Kết quả đa nguồn được đối chiếu trực tiếp với kịch bản **Single-Source Rank #1** ($Q_{\text{best}} = D$) thông qua `TvpRetentionPercent` và `CostDeltaVsSingleSource`.
+
+### 8.3. Điểm KPI Thực thi Sau Hợp đồng & Vòng Hồi tiếp Rủi ro (`PostContractReviewService`)
+Với mỗi lần nghiệm thu hợp đồng trên đợt `Completed`, điểm KPI thực thi tổng hợp (thang `0..100`) được xác định:
+$$\text{KPI}_{\text{overall}} = 0.35\,\text{OTD} + 0.35\,\text{QA} + 0.20\,\text{PC} + 0.10\,(10 \cdot \text{SR})$$
+trong đó $\text{OTD}$ (On-Time Delivery `%`), $\text{QA}$ (Quality Acceptance `%`), $\text{PC}$ (Price Compliance `%`) $\in [0, 100]$ và $\text{SR}$ (Service Responsiveness) $\in [0, 10]$.
+- **Điều chỉnh vòng kín trong `SupplierRiskScoringService`:** Khi nhà cung cấp có ít nhất 1 đánh giá hậu hợp đồng, điểm trung bình $\overline{\text{KPI}}$ trực tiếp điều chỉnh `RiskScore`:
+  - Nếu $\overline{\text{KPI}} < 75$: cộng phạt tối đa $+15$ điểm rủi ro ($\text{round}(\text{clamp}((75 - \overline{\text{KPI}})/35, 0, 1) \times 15)$).
+  - Nếu $\overline{\text{KPI}} \ge 90$: trừ thưởng tối đa $-6$ điểm rủi ro ($\text{round}(\text{clamp}((\overline{\text{KPI}} - 90)/10, 0, 1) \times 6)$).
+  - Cập nhật lại phân tầng `RiskBand` (`Low Risk` / `Moderate Risk` / `High Risk`).
